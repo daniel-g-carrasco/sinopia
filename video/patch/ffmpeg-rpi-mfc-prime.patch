@@ -1,0 +1,839 @@
+V4L2 M2M: negotiate and reallocate contiguous NV12 on Exynos MFC
+
+Export NV12 in one DRM object. Subscribe after OUTPUT starts and always
+release the old CAPTURE allocation before negotiating the next layout.
+Use CAPTURE-first teardown and distinguish damaged frames
+from LAST, timeout and pending SOURCE_CHANGE. Select NV12 on the final
+file before format probing. Keep decoder allocations on fixed-format seek.
+Close a stalled MFC decoder and report a timeout so it can be reopened
+with a fresh codec context at a keyframe.
+
+Applies to the pinned Raspberry Pi FFmpeg trees for ABI 61 and 63.
+
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -520,4 +520,5 @@
+         layer->planes[1].object_index = 0;
+-        layer->planes[1].offset = avbuf->plane_info[0].bytesperline *
+-            avbuf->context->format.fmt.pix.height;
++        layer->planes[1].offset = layer->planes[0].offset +
++            (ptrdiff_t)avbuf->plane_info[0].bytesperline *
++            ff_v4l2_get_format_height(&avbuf->context->format);
+         layer->planes[1].pitch = avbuf->plane_info[0].bytesperline;
+@@ -555,2 +556,14 @@
+
++void ff_v4l2_buffer_requeue(V4L2Buffer *avbuf)
++{
++    V4L2Context *ctx = avbuf->context;
++    int expected = 0;
++    int ret = ff_v4l2_buffer_enqueue(avbuf);
++
++    if (ret < 0) {
++        atomic_compare_exchange_strong(&ctx->requeue_error, &expected, ret);
++        pthread_cond_signal(&ctx->cond);
++    }
++}
++
+ static void v4l2_free_bufref(void *opaque, uint8_t *data)
+@@ -581,3 +594,3 @@
+             av_log(logger(avbuf), AV_LOG_DEBUG, "%s: Buffer requeue\n", ctx->name);
+-            ff_v4l2_buffer_enqueue(avbuf);  // will set to IN_DRIVER
++            ff_v4l2_buffer_requeue(avbuf);
+         }
+--- a/libavcodec/v4l2_buffers.h
++++ b/libavcodec/v4l2_buffers.h
+@@ -151,2 +151,3 @@
+ int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf);
++void ff_v4l2_buffer_requeue(V4L2Buffer *avbuf);
+
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -32,2 +32,3 @@
+ #include "libavutil/pixdesc.h"
++#include "libavutil/time.h"
+ #include "libavcodec/avcodec.h"
+@@ -239,22 +240,41 @@
+
+-// Width/Height changed or we don't have an alloc in the first place?
+-static int ctx_resolution_changed(const V4L2Context *ctx, const struct v4l2_format *fmt2)
+-{
+-    const struct v4l2_format *fmt1 = &ctx->format;
+-    int ret = !ctx_buffers_alloced(ctx) ||
+-        (V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ?
+-            fmt1->fmt.pix_mp.width != fmt2->fmt.pix_mp.width ||
+-            fmt1->fmt.pix_mp.height != fmt2->fmt.pix_mp.height
+-            :
+-            fmt1->fmt.pix.width != fmt2->fmt.pix.width ||
+-            fmt1->fmt.pix.height != fmt2->fmt.pix.height);
+-
+-    if (ret)
+-        av_log(logger(ctx), AV_LOG_DEBUG, "V4L2 %s changed: alloc=%d (%dx%d) -> (%dx%d)\n",
+-            ctx->name,
+-            ctx_buffers_alloced(ctx),
+-            ff_v4l2_get_format_width(fmt1), ff_v4l2_get_format_height(fmt1),
+-            ff_v4l2_get_format_width(fmt2), ff_v4l2_get_format_height(fmt2));
+-
+-    return ret;
++static int capture_min_buffers(const V4L2Context *ctx)
++{
++    struct v4l2_control ctrl = { .id = V4L2_CID_MIN_BUFFERS_FOR_CAPTURE };
++    int ret;
++
++    do {
++        ret = ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_G_CTRL, &ctrl);
++    } while (ret < 0 && errno == EINTR);
++
++    if (ret < 0)
++        return errno == EINVAL || errno == ENOTTY ? 0 : AVERROR(errno);
++    return FFMAX(ctrl.value, 0);
++}
++
++static int ctx_capture_needs_buffers(const V4L2Context *ctx,
++                                    const struct v4l2_format *fmt, int minimum)
++{
++    const struct v4l2_format *allocated = &ctx->format;
++
++    if (!ctx_buffers_alloced(ctx) || ctx->num_buffers < minimum ||
++        ff_v4l2_get_format_width(allocated) != ff_v4l2_get_format_width(fmt) ||
++        ff_v4l2_get_format_height(allocated) != ff_v4l2_get_format_height(fmt) ||
++        ff_v4l2_get_format_pixelformat(allocated) != ff_v4l2_get_format_pixelformat(fmt))
++        return 1;
++
++    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
++        const struct v4l2_pix_format_mplane *a = &allocated->fmt.pix_mp;
++        const struct v4l2_pix_format_mplane *b = &fmt->fmt.pix_mp;
++
++        if (a->num_planes != b->num_planes || b->num_planes > VIDEO_MAX_PLANES)
++            return 1;
++        for (unsigned int i = 0; i < b->num_planes; i++)
++            if (a->plane_fmt[i].bytesperline != b->plane_fmt[i].bytesperline ||
++                a->plane_fmt[i].sizeimage != b->plane_fmt[i].sizeimage)
++                return 1;
++        return 0;
++    }
++    return allocated->fmt.pix.bytesperline != fmt->fmt.pix.bytesperline ||
++           allocated->fmt.pix.sizeimage != fmt->fmt.pix.sizeimage;
+ }
+@@ -334,7 +354,20 @@
+
+-    int ret;
+-    int reinit;
+-    struct v4l2_format cap_fmt = s->capture.format;
+-
++    const int mfc = (s->quirks & FF_V4L2_QUIRK_MFC_NV12) != 0;
++    int ret;
++    int reinit, minimum;
++    struct v4l2_format cap_fmt = { .type = s->capture.type };
++
++    if (!mfc)
++        cap_fmt = s->capture.format;
+     s->capture.done = 0;
++
++    /* Exynos requires release before querying the new layout. */
++    if (mfc && ctx_buffers_alloced(&s->capture)) {
++        ret = ff_v4l2_context_set_status(&s->capture, VIDIOC_STREAMOFF);
++        if (ret < 0)
++            return ret;
++        ret = ff_v4l2_context_release(&s->capture);
++        if (ret < 0)
++            return ret;
++    }
+
+@@ -342,9 +375,28 @@
+     if (ret) {
+-        av_log(avctx, AV_LOG_ERROR, "%s VIDIOC_G_FMT failed\n", s->capture.name);
+-        return 0;
+-    }
+-
+-    get_default_selection(&s->capture, &s->capture.selection);
+-
+-    reinit = ctx_resolution_changed(&s->capture, &cap_fmt);
++        ret = AVERROR(errno);
++        if (ret != AVERROR(EAGAIN))
++            av_log(avctx, AV_LOG_ERROR, "%s VIDIOC_G_FMT failed\n", s->capture.name);
++        return ret;
++    }
++    if (mfc && (!ff_v4l2_get_format_width(&cap_fmt) ||
++                !ff_v4l2_get_format_height(&cap_fmt) ||
++                !cap_fmt.fmt.pix_mp.plane_fmt[0].sizeimage))
++        return AVERROR(EAGAIN);
++
++    if (s->output_drm && (s->quirks & FF_V4L2_QUIRK_MFC_NV12) &&
++        (ff_v4l2_get_format_pixelformat(&cap_fmt) != V4L2_PIX_FMT_NV12 ||
++         (V4L2_TYPE_IS_MULTIPLANAR(cap_fmt.type) &&
++          cap_fmt.fmt.pix_mp.num_planes != 1))) {
++        av_log(avctx, AV_LOG_ERROR, "MFC DRM PRIME requires contiguous NV12\n");
++        return AVERROR(ENOSYS);
++    }
++
++    ret = get_default_selection(&s->capture, &s->capture.selection);
++    if (mfc && ret < 0)
++        return ret;
++
++    minimum = capture_min_buffers(&s->capture);
++    if (minimum < 0)
++        return minimum;
++    reinit = ctx_capture_needs_buffers(&s->capture, &cap_fmt, minimum);
+     if ((s->quirks & FF_V4L2_QUIRK_REINIT_ALWAYS) != 0)
+@@ -352,2 +404,12 @@
+
++    if (s->capture.streamon || ctx_buffers_alloced(&s->capture)) {
++        ret = ff_v4l2_context_set_status(&s->capture, VIDIOC_STREAMOFF);
++        if (ret < 0)
++            return ret;
++    }
++    if (reinit) {
++        ret = ff_v4l2_context_release(&s->capture);
++        if (ret < 0)
++            return ret;
++    }
+     s->capture.format = cap_fmt;
+@@ -372,7 +434,2 @@
+            s->capture.selection.left, s->capture.selection.top, reinit);
+-
+-    ret = ff_v4l2_context_set_status(&s->capture, VIDIOC_STREAMOFF);
+-    if (ret)
+-        av_log(avctx, AV_LOG_ERROR, "capture VIDIOC_STREAMOFF failed\n");
+-    s->draining = 0;
+
+@@ -390,4 +447,2 @@
+
+-        ff_v4l2_context_release(&s->capture);
+-
+         if (s->capture.width > ff_v4l2_get_format_width(&s->capture.format) ||
+@@ -408,3 +463,3 @@
+     ret = ff_v4l2_context_set_status(&s->capture, VIDIOC_STREAMON);
+-    return 1;
++    return ret < 0 ? ret : 1;
+ }
+@@ -463,3 +518,5 @@
+
+- static int
++#define MFC_FRAME_DISCARDED AVERROR(EBADMSG)
++
++static int
+ dq_buf(V4L2Context * const ctx, V4L2Buffer ** const ppavbuf)
+@@ -468,2 +525,3 @@
+     AVCodecContext * const avctx = m->avctx;
++    int ret;
+     V4L2Buffer * avbuf;
+@@ -495,3 +553,4 @@
+
+-            if (err == EPIPE)
++            if (err == EPIPE && !(V4L2_TYPE_IS_CAPTURE(ctx->type) &&
++                                  (m->quirks & FF_V4L2_QUIRK_MFC_NV12)))
+                 ctx->flag_last = 1;
+@@ -513,2 +572,20 @@
+
++    if (V4L2_TYPE_IS_CAPTURE(ctx->type) && (m->quirks & FF_V4L2_QUIRK_MFC_NV12)) {
++        const int empty = (is_mp ? buf.m.planes[0].bytesused : buf.bytesused) == 0;
++        const int damaged = (buf.flags & V4L2_BUF_FLAG_ERROR) != 0;
++
++        if (buf.flags & V4L2_BUF_FLAG_LAST) {
++            ctx->flag_last = 1;
++            if (empty || damaged)
++                return AVERROR(EPIPE);
++        } else if (empty || damaged) {
++            ff_mutex_lock(&ctx->lock);
++            if (ctx->streamon)
++                ff_v4l2_buffer_requeue(avbuf);
++            ff_mutex_unlock(&ctx->lock);
++            return MFC_FRAME_DISCARDED;
++        }
++        goto done;
++    }
++
+     if (V4L2_TYPE_IS_CAPTURE(ctx->type)) {
+@@ -518,6 +595,5 @@
+
+-            // Must reQ so we don't leak
+-            // May not matter if the next thing we do is release all the
+-            // buffers but better to be tidy.
+-            ff_v4l2_buffer_enqueue(avbuf);
++            ret = ff_v4l2_buffer_enqueue(avbuf);
++            if (ret < 0)
++                return ret;
+
+@@ -535,2 +611,3 @@
+
++done:
+     *ppavbuf = avbuf;
+@@ -554,2 +631,5 @@
+         const int rv = AVERROR(errno);
++        if ((m->quirks & FF_V4L2_QUIRK_MFC_NV12) &&
++            (rv == AVERROR(EAGAIN) || rv == AVERROR(ENOENT)))
++            return m->capture.flag_last ? AVERROR_EOF : AVERROR(EAGAIN);
+         if (rv == AVERROR(EINTR))
+@@ -568,2 +648,4 @@
+         av_log(avctx, AV_LOG_TRACE, "V4L2 VIDIOC_EVENT_EOS\n");
++        if (m->quirks & FF_V4L2_QUIRK_MFC_NV12)
++            return m->capture.flag_last ? AVERROR_EOF : AVERROR(EAGAIN);
+         return AVERROR_EOF;
+@@ -571,4 +653,8 @@
+
+-    if (evt.type == V4L2_EVENT_SOURCE_CHANGE)
+-        return do_source_change(m);
++    if (evt.type == V4L2_EVENT_SOURCE_CHANGE) {
++        const int ret = do_source_change(m);
++        if (m->quirks & FF_V4L2_QUIRK_MFC_NV12)
++            m->mfc_reconfigure = ret == AVERROR(EAGAIN);
++        return ret;
++    }
+
+@@ -594,2 +680,5 @@
+     const int is_cap = V4L2_TYPE_IS_CAPTURE(ctx->type);
++    const int mfc_cap = is_cap && (m->quirks & FF_V4L2_QUIRK_MFC_NV12);
++    const int mfc_drain = mfc_cap && m->draining && timeout > 0;
++    int64_t deadline = mfc_drain ? av_gettime_relative() + (int64_t)timeout * 1000 : 0;
+
+@@ -610,2 +699,8 @@
+         int ret;
++        const int requeue_error = is_cap ? atomic_load(&ctx->requeue_error) : 0;
++
++        /* An old MFC allocation can stop accepting buffers before its event.
++         * Give a pending change priority over errors from that allocation. */
++        if (requeue_error && (!mfc_cap || requeue_error != AVERROR(EBUSY)))
++            goto requeue_failure;
+
+@@ -616,4 +711,22 @@
+
++        if (is_cap && m->output.streamon && !ctx->streamon &&
++            (m->mfc_reconfigure || ((m->quirks & FF_V4L2_QUIRK_MFC_NO_SOURCE_EVENT) &&
++                                    !ff_v4l2_ctx_eos(ctx)))) {
++            ret = do_source_change(m);
++            if (ret == AVERROR(EAGAIN) && mfc_drain) {
++                if (av_gettime_relative() >= deadline)
++                    return AVERROR(ETIMEDOUT);
++                av_usleep(1000);
++                continue;
++            }
++            if (ret < 0)
++                return ret;
++            m->mfc_reconfigure = 0;
++            continue;
++        }
++        if (is_cap && (m->quirks & FF_V4L2_QUIRK_MFC_NV12) && ctx->streamon)
++            pfd.events |= poll_event;
++
+         // If capture && timeout == -1 then also wait for rx buffer free
+-        if (is_cap && timeout == -1 && dq_ok(&m->output) && !m->draining)
++        if (is_cap && !requeue_error && timeout == -1 && dq_ok(&m->output) && !m->draining)
+             pfd.events |= poll_out;
+@@ -631,5 +744,21 @@
+         //   it to be ready already so force a short timeout
+-        ret = poll(&pfd, 1,
+-                   ff_v4l2_ctx_eos(ctx) ? 10 :
+-                   timeout == -1 ? 3000 : timeout);
++        int poll_ms = requeue_error ? 300 :
++                      ff_v4l2_ctx_eos(ctx) ? 10 :
++                      timeout == -1 ? 3000 : timeout;
++        if (mfc_cap) {
++            const int64_t now = av_gettime_relative();
++
++            if (!deadline)
++                deadline = now + (int64_t)poll_ms * 1000;
++            else if (now >= deadline) {
++                if (requeue_error)
++                    goto requeue_failure;
++                if (ctx->flag_last && !m->mfc_reconfigure)
++                    return get_event(m);
++                return mfc_drain ? AVERROR(ETIMEDOUT) : AVERROR(EAGAIN);
++            } else {
++                poll_ms = FFMIN(poll_ms, (deadline - now + 999) / 1000);
++            }
++        }
++        ret = poll(&pfd, 1, poll_ms);
+         if (ret < 0) {
+@@ -650,2 +779,4 @@
+         if (ret == 0) {
++            if (requeue_error)
++                goto requeue_failure;
+             if (timeout == -1)
+@@ -656,3 +787,3 @@
+                 if (ret < 0) {
+-                    ctx->done = 1;
++                    ctx->done = ret != AVERROR(EAGAIN);
+                     return ret;
+@@ -660,2 +791,4 @@
+             }
++            if (mfc_drain)
++                continue;
+             return AVERROR(EAGAIN);
+@@ -663,5 +796,18 @@
+
+-        if ((pfd.revents & POLLERR) != 0) {
++        if ((pfd.revents & POLLERR) != 0 &&
++            !((pfd.revents & poll_event) && (m->quirks & FF_V4L2_QUIRK_MFC_NV12))) {
+             av_log(avctx, AV_LOG_WARNING, "V4L2 %s POLLERR\n", ctx->name);
++            if (requeue_error)
++                goto requeue_failure;
+             return AVERROR_UNKNOWN;
++        }
++
++        /* Return real old-generation frames before acknowledging a change. */
++        if ((pfd.revents & poll_cap) && (pfd.revents & poll_event) &&
++            (m->quirks & FF_V4L2_QUIRK_MFC_NV12) && !ctx->flag_last) {
++            ret = dq_buf(ctx, ppavbuf);
++            if (ret == MFC_FRAME_DISCARDED)
++                continue;
++            if (ret != AVERROR(EAGAIN) && (ret != AVERROR(EPIPE) || !ctx->flag_last))
++                return ret;
+         }
+@@ -670,4 +816,6 @@
+             ret = get_event(m);
++            if (ret == AVERROR(EAGAIN) && mfc_drain)
++                continue;
+             if (ret < 0) {
+-                ctx->done = 1;
++                ctx->done = ret != AVERROR(EAGAIN);
+                 return ret;
+@@ -679,3 +827,4 @@
+             ret = dq_buf(ctx, ppavbuf);
+-            if (ret == AVERROR(EPIPE))
++            if (ret == MFC_FRAME_DISCARDED || (mfc_drain && ret == AVERROR(EAGAIN)) ||
++                (ret == AVERROR(EPIPE) && (!mfc_cap || ctx->flag_last)))
+                 continue;
+@@ -692,2 +841,14 @@
+         return AVERROR_UNKNOWN;
++
++requeue_failure:
++        if (mfc_cap) {
++            /* The previous poll may have had PRI and a discarded picture.
++             * Check the nonblocking event queue even at a zero deadline. */
++            ret = get_event(m);
++            if (ret > 0)
++                continue;
++            if (m->mfc_reconfigure || (ret < 0 && ret != AVERROR(EAGAIN) && ret != AVERROR_EOF))
++                return ret;
++        }
++        return atomic_exchange(&ctx->requeue_error, 0);
+     }
+@@ -764,6 +925,7 @@
+
+-        while ((ret = ioctl(fd, VIDIOC_REQBUFS, &req)) == -1) {
+-            if (errno == EINTR)
+-                continue;
+-
++        do {
++            ret = ioctl(fd, VIDIOC_REQBUFS, &req);
++        } while (ret < 0 && errno == EINTR);
++
++        if (ret < 0) {
+             ret = AVERROR(errno);
+@@ -823,4 +985,6 @@
+         ret = v4l2_try_raw_format(ctx, pixfmt);
+-        if (!ret)
++        if (!ret) {
++            *p = pixfmt;
+             return 0;
++        }
+     }
+@@ -904,3 +1068,3 @@
+     int i;
+-    int rv;
++    int rv = 0;
+
+@@ -932,4 +1096,7 @@
+
+-    if (!V4L2_TYPE_IS_OUTPUT(ctx->type))
+-        stuff_all_buffers(avctx, ctx);
++    if (!V4L2_TYPE_IS_OUTPUT(ctx->type)) {
++        ret = stuff_all_buffers(avctx, ctx);
++        if (ret < 0)
++            return ret;
++    }
+
+@@ -972,2 +1139,3 @@
+         ctx->flag_last = 0;
++        atomic_store(&ctx->requeue_error, 0);
+
+@@ -1038,5 +1206,7 @@
+         ret = v4l2_stop_decode(ctx);
+-        // Log but otherwise ignore stop failure
+-        if (ret)
++        if (ret) {
+             av_log(avctx, AV_LOG_ERROR, "%s stop_decode failed: err=%d\n", ctx->name, ret);
++            if (s->quirks & FF_V4L2_QUIRK_MFC_NV12)
++                return ret;
++        }
+         s->draining = 1;
+@@ -1190,3 +1360,3 @@
+
+-void ff_v4l2_context_release(V4L2Context* ctx)
++int ff_v4l2_context_release(V4L2Context* ctx)
+ {
+@@ -1195,3 +1365,3 @@
+     if (!ctx->bufrefs)
+-        return;
++        return 0;
+
+@@ -1206,2 +1376,3 @@
+     pthread_cond_destroy(&ctx->cond);
++    return ret;
+ }
+@@ -1230,2 +1401,10 @@
+
++    if (V4L2_TYPE_IS_CAPTURE(ctx->type)) {
++        ret = capture_min_buffers(ctx);
++        if (ret < 0 || !req.count || req.count < ret) {
++            if (ret >= 0)
++                ret = AVERROR(ENOBUFS);
++            goto fail_release;
++        }
++    }
+     ctx->num_buffers = req.count;
+@@ -1234,2 +1413,3 @@
+         av_log(logger(ctx), AV_LOG_ERROR, "%s malloc enomem\n", ctx->name);
++        ret = AVERROR(ENOMEM);
+         goto fail_release;
+@@ -1328,18 +1508,21 @@
+
+-    memset(&qctrl, 0, sizeof(qctrl));
+-    qctrl.id = V4L2_CID_MIN_BUFFERS_FOR_OUTPUT;
+-    if (ioctl(s->fd, VIDIOC_QUERYCTRL, &qctrl) != 0) {
+-        ret = AVERROR(errno);
+-        if (ret != AVERROR(EINVAL)) {
+-            av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_QUERCTRL failed: %s\n", ctx->name, av_err2str(ret));
++    if (V4L2_TYPE_IS_CAPTURE(ctx->type)) {
++        ret = capture_min_buffers(ctx);
++        if (ret < 0)
+             goto fail_unlock;
+-        }
+-        // Control unsupported - set default if wanted
+-        if (ctx->num_buffers < 2)
+-            ctx->num_buffers = 4;
+-    }
+-    else {
+-        if (ctx->num_buffers < 2)
+-            ctx->num_buffers = qctrl.minimum + 2;
+-        ctx->num_buffers = av_clip(ctx->num_buffers, qctrl.minimum, qctrl.maximum);
++        ctx->num_buffers = FFMAX(ctx->num_buffers, FFMAX(4, ret));
++    } else {
++        memset(&qctrl, 0, sizeof(qctrl));
++        qctrl.id = V4L2_CID_MIN_BUFFERS_FOR_OUTPUT;
++        if (ioctl(s->fd, VIDIOC_QUERYCTRL, &qctrl) == 0) {
++            if (ctx->num_buffers < 2)
++                ctx->num_buffers = qctrl.minimum + 2;
++            ctx->num_buffers = av_clip(ctx->num_buffers, qctrl.minimum, qctrl.maximum);
++        } else if (errno == EINVAL || errno == ENOTTY) {
++            if (ctx->num_buffers < 2)
++                ctx->num_buffers = 4;
++        } else {
++            ret = AVERROR(errno);
++            goto fail_unlock;
++        }
+     }
+@@ -1353,2 +1536,3 @@
+ fail_unlock:
++    pthread_cond_destroy(&ctx->cond);
+     ff_mutex_destroy(&ctx->lock);
+--- a/libavcodec/v4l2_context.h
++++ b/libavcodec/v4l2_context.h
+@@ -122,2 +122,3 @@
+     atomic_int q_count;
++    atomic_int requeue_error;
+     struct ff_weak_link_master *wl_master;
+@@ -181,3 +182,3 @@
+  */
+-void ff_v4l2_context_release(V4L2Context* ctx);
++int ff_v4l2_context_release(V4L2Context* ctx);
+
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -127,3 +127,9 @@
+ #define FF_V4L2_QUIRK_ENUM_FRAMESIZES_BROKEN    2
++#define FF_V4L2_QUIRK_MFC_NV12                 8
++#define FF_V4L2_QUIRK_MFC_NO_SOURCE_EVENT      16
+ #define FF_V4L2_QUIRK_8192_MACRO_MAX            4   // Size limited to 8192 macroblocks
++    int mfc_reconfigure;
++    int mfc_flush_error;
++    int64_t mfc_starved_since;
++
+     /* Quirks */
+@@ -175,2 +181,3 @@
+ int ff_v4l2_m2m_codec_end(V4L2m2mPriv *priv);
++int ff_v4l2_m2m_streamoff(V4L2m2mContext *s);
+
+--- a/libavcodec/v4l2_m2m.c
++++ b/libavcodec/v4l2_m2m.c
+@@ -28,2 +28,3 @@
+ #include <dirent.h>
++#include <stdlib.h>
+ #include <fcntl.h>
+@@ -40,2 +41,10 @@
+
++int ff_v4l2_m2m_streamoff(V4L2m2mContext *s)
++{
++    const int capture = ff_v4l2_context_set_status(&s->capture, VIDIOC_STREAMOFF);
++    const int output = ff_v4l2_context_set_status(&s->output, VIDIOC_STREAMOFF);
++
++    return capture < 0 ? capture : output;
++}
++
+ static void
+@@ -78,2 +87,3 @@
+
++    s->quirks &= ~(FF_V4L2_QUIRK_MFC_NV12 | FF_V4L2_QUIRK_ENUM_FRAMESIZES_BROKEN);
+     s->capture.done = s->output.done = 0;
+@@ -97,2 +107,5 @@
+     if (v4l2_mplane_video(&cap)) {
++        if (s->avctx && av_codec_is_decoder(s->avctx->codec) &&
++            strcmp(cap.driver, "MFC") == 0)
++            s->quirks |= FF_V4L2_QUIRK_MFC_NV12 | FF_V4L2_QUIRK_ENUM_FRAMESIZES_BROKEN;
+         s->capture.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+@@ -175,3 +188,15 @@
+
+-    ret = ff_v4l2_context_get_format(&s->capture, 1);
++    if (s->quirks & FF_V4L2_QUIRK_MFC_NV12) {
++        struct v4l2_fmtdesc fmt = { .type = s->capture.type };
++
++        ret = AVERROR(ENOSYS);
++        for (; ioctl(s->fd, VIDIOC_ENUM_FMT, &fmt) == 0; ++fmt.index) {
++            if (fmt.pixelformat == V4L2_PIX_FMT_NV12) {
++                ret = 0;
++                break;
++            }
++        }
++    } else {
++        ret = ff_v4l2_context_get_format(&s->capture, 1);
++    }
+     if (ret) {
+@@ -224,2 +249,9 @@
+
++    if (s->quirks & FF_V4L2_QUIRK_MFC_NV12) {
++        /* S_FMT opts in on the real file before TRY_FMT can see this alias. */
++        s->capture.format = (struct v4l2_format) {
++            .type = s->capture.type,
++            .fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12,
++        };
++    }
+     ret = ff_v4l2_context_set_format(&s->capture);
+@@ -318,3 +350,4 @@
+     V4L2m2mContext *s = priv->context;
+-    int ret;
++    int ret = 0;
++    int release;
+
+@@ -329,12 +362,15 @@
+     if (s->fd >= 0) {
+-        ret = ff_v4l2_context_set_status(&s->output, VIDIOC_STREAMOFF);
+-        if (ret)
+-            av_log(s->avctx, AV_LOG_ERROR, "VIDIOC_STREAMOFF %s\n", s->output.name);
+-
+-        ret = ff_v4l2_context_set_status(&s->capture, VIDIOC_STREAMOFF);
+-        if (ret)
+-            av_log(s->avctx, AV_LOG_ERROR, "VIDIOC_STREAMOFF %s\n", s->capture.name);
+-    }
+-
+-    ff_v4l2_context_release(&s->output);
++        if (s->avctx && av_codec_is_decoder(s->avctx->codec)) {
++            ret = ff_v4l2_m2m_streamoff(s);
++        } else {
++            ret = ff_v4l2_context_set_status(&s->output, VIDIOC_STREAMOFF);
++            const int capture = ff_v4l2_context_set_status(&s->capture, VIDIOC_STREAMOFF);
++            if (!ret)
++                ret = capture;
++        }
++    }
++
++    release = ff_v4l2_context_release(&s->output);
++    if (!ret)
++        ret = release;
+     av_buffer_unref(&s->device_ref);
+@@ -344,3 +380,4 @@
+     if (s->fd != -1) {
+-        close(s->fd);
++        if (close(s->fd) == -1 && !ret)
++            ret = AVERROR(errno);
+         s->fd = -1;
+@@ -351,3 +388,3 @@
+
+-    return 0;
++    return ret;
+ }
+@@ -361,2 +398,15 @@
+     V4L2m2mContext *s = priv->context;
++    const char *device = s->avctx && av_codec_is_decoder(s->avctx->codec) ?
++                         getenv("SINOPIA_V4L2_DEVICE") : NULL;
++
++    if (device && *device) {
++        if (device[0] != '/' || strlen(device) >= sizeof(s->devname))
++            return AVERROR(EINVAL);
++        snprintf(s->devname, sizeof(s->devname), "%s", device);
++        ret = v4l2_probe_driver(s);
++        if (ret < 0)
++            return ret;
++        av_log(s->avctx, AV_LOG_INFO, "Using device %s\n", s->devname);
++        return v4l2_configure_contexts(s);
++    }
+
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -39,2 +39,4 @@
+
++#include "libavutil/time.h"
++
+ #include "libavcodec/hwaccels.h"
+@@ -58,2 +60,3 @@
+ #define STATS_INTERVAL_MAX (1 << 30)
++#define MFC_PROGRESS_TIMEOUT_MS 3000
+
+@@ -294,2 +297,13 @@
+
++    if (s->quirks & FF_V4L2_QUIRK_MFC_NV12) {
++        struct v4l2_event_subscription sub = { .type = V4L2_EVENT_SOURCE_CHANGE };
++
++        if (ioctl(s->fd, VIDIOC_SUBSCRIBE_EVENT, &sub) < 0) {
++            if (errno != EINVAL && errno != ENOTTY)
++                return AVERROR(errno);
++            s->quirks |= FF_V4L2_QUIRK_MFC_NO_SOURCE_EVENT;
++        }
++        return 0;
++    }
++
+     // STREAMON should do implicit START so this just for those that don't.
+@@ -322,2 +336,5 @@
+     int ret;
++
++    if (s->quirks & FF_V4L2_QUIRK_MFC_NV12)
++        return 0; /* Subscribe after OUTPUT STREAMON. EOS arrives as LAST. */
+
+@@ -531,2 +548,5 @@
+
++            if ((s->quirks & FF_V4L2_QUIRK_MFC_NV12) && !s->capture.streamon)
++                return NQ_NONE; /* Complete CAPTURE setup before STOP. */
++
+             if (!s->draining) {
+@@ -601,3 +621,4 @@
+
+-    while (atomic_load(&ctx->q_count) == 0 && ctx->streamon) {
++    while (atomic_load(&ctx->q_count) == 0 && ctx->streamon &&
++           !atomic_load(&ctx->requeue_error)) {
+         if (pthread_cond_wait(&ctx->cond, &ctx->lock) != 0) {
+@@ -613,5 +634,23 @@
+
++/* Keep the deadline across send/receive calls while the caller owns every
++ * CAPTURE destination. Output frame references remain owned by the caller.
++ */
++static int mfc_capture_starved(V4L2m2mContext *s, int pending, int result)
++{
++    if (!s->capture.streamon || !pending || result != AVERROR(EAGAIN) ||
++        atomic_load(&s->capture.q_count)) {
++        s->mfc_starved_since = 0;
++        return 0;
++    }
++
++    const int64_t now = av_gettime_relative();
++    if (!s->mfc_starved_since)
++        s->mfc_starved_since = now;
++    return now - s->mfc_starved_since >= MFC_PROGRESS_TIMEOUT_MS * 1000LL;
++}
++
+ static int v4l2_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+-    V4L2m2mContext *const s = ((V4L2m2mPriv*)avctx->priv_data)->context;
++    V4L2m2mPriv *const priv = avctx->priv_data;
++    V4L2m2mContext *const s = priv->context;
+     int src_rv = -1;
+@@ -620,2 +659,7 @@
+     const int low_delay = (avctx->flags & AV_CODEC_FLAG_LOW_DELAY) != 0;
++
++    if (!s)
++        return AVERROR(ETIMEDOUT);
++    if (s->mfc_flush_error)
++        return s->mfc_flush_error;
+
+@@ -660,5 +704,9 @@
+             // error so require a frame to prevent ridiculous levels of latency
++            const int waiting_for_capture = src_rv == NQ_NONE && !s->capture.streamon &&
++                (s->quirks & FF_V4L2_QUIRK_MFC_NV12);
+             const int t =
++                waiting_for_capture ? 300 :
+                 src_rv == NQ_Q_FULL ? -1 :
+-                src_rv == NQ_DRAINING ? 300 :
++                src_rv == NQ_DRAINING ?
++                    ((s->quirks & FF_V4L2_QUIRK_MFC_NV12) ? MFC_PROGRESS_TIMEOUT_MS : 300) :
+                 prefer_dq ? (s->running && pending > 31 ? 100 : 5) : 0;
+@@ -674,6 +722,16 @@
+             if (dst_rv == AVERROR(ENOSPC)) {
+-                // Wait & retry
+-                if ((dst_rv = qbuf_wait(avctx, &s->capture)) == 0) {
++                if (s->quirks & FF_V4L2_QUIRK_MFC_NV12) {
++                    dst_rv = AVERROR(EAGAIN);
++                } else if ((dst_rv = qbuf_wait(avctx, &s->capture)) == 0) {
+                     dst_rv = ff_v4l2_context_dequeue_frame(&s->capture, frame, t);
+                 }
++            }
++
++            if ((s->quirks & FF_V4L2_QUIRK_MFC_NV12) &&
++                (dst_rv == AVERROR(ETIMEDOUT) ||
++                 mfc_capture_starved(s, pending > 0, dst_rv))) {
++                av_log(avctx, AV_LOG_ERROR, "MFC CAPTURE stalled; reopen at a keyframe\n");
++                av_frame_unref(frame);
++                ff_v4l2_m2m_codec_end(priv);
++                return AVERROR(ETIMEDOUT);
+             }
+@@ -688,4 +746,7 @@
+
+-            if (dst_rv == AVERROR(EAGAIN) && src_rv == NQ_DRAINING) {
+-                av_log(avctx, AV_LOG_WARNING, "Timeout in drain - assume EOF");
++            if (dst_rv == AVERROR(EAGAIN) && waiting_for_capture)
++                break;
++            if (dst_rv == AVERROR(EAGAIN) && src_rv == NQ_DRAINING &&
++                !(s->quirks & FF_V4L2_QUIRK_MFC_NV12)) {
++                av_log(avctx, AV_LOG_WARNING, "Timeout in drain - assume EOF\n");
+                 dst_rv = AVERROR_EOF;
+@@ -1176,2 +1237,7 @@
+
++        /* Firefox imports NV12 from one DRM object. MFC also offers NM12,
++         * which maps to the same AV format but has two backing objects. */
++        if ((s->quirks & FF_V4L2_QUIRK_MFC_NV12) && fmts[i] != V4L2_PIX_FMT_NV12)
++            continue;
++
+         if (check_size(avctx, s, fmts[i]) != 0)
+@@ -1223,2 +1289,7 @@
+
++    if (s->quirks & FF_V4L2_QUIRK_MFC_NV12) {
++        rv = 0; /* The definitive CAPTURE format was committed before TRY_FMT. */
++        goto error;
++    }
++
+     // Get format converts capture.av_pix_fmt back into a V4L2 format in the context
+@@ -1380,5 +1451,11 @@
+     V4L2m2mContext * const s = priv->context;
++
++    if (!s)
++        return;
++
+     V4L2Context * const output = &s->output;
+     V4L2Context * const capture = &s->capture;
+-
++    int ret;
++
++    s->mfc_starved_since = 0;
+     av_log(avctx, AV_LOG_TRACE, "<<< %s: streamon=%d\n", __func__, output->streamon);
+@@ -1389,3 +1466,18 @@
+
+-    ff_v4l2_context_set_status(output, VIDIOC_STREAMOFF);
++    if (s->quirks & FF_V4L2_QUIRK_MFC_NV12) {
++        const int restart_capture = capture->streamon;
++
++        ret = ff_v4l2_m2m_streamoff(s);
++        if (!ret && restart_capture)
++            ret = ff_v4l2_context_set_status(capture, VIDIOC_STREAMON);
++        if (ret < 0) {
++            /* The driver rejects reuse across a change. Reopen on error.
++             * The fixed-format path keeps the codec work areas programmed. */
++            if (!s->mfc_flush_error)
++                s->mfc_flush_error = ret;
++            return;
++        }
++    } else {
++        ff_v4l2_context_set_status(output, VIDIOC_STREAMOFF);
++    }
+
+@@ -1395,3 +1487,3 @@
+     // Clear a pending EOS
+-    if (ff_v4l2_ctx_eos(capture)) {
++    if (!(s->quirks & FF_V4L2_QUIRK_MFC_NV12) && ff_v4l2_ctx_eos(capture)) {
+         // Arguably we could delay this but this is easy and doesn't require

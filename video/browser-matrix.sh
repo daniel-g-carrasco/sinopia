@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Compare local films in the active Wayland session. Run as its user or root.
 # Usage: browser-matrix.sh check | plan | run [gst|web|firefox|chromium|brave|vivaldi|ungoogled ...]
+# SINOPIA_V4L2=1 tries hardware decoding in Firefox and the Chromium family.
+# SINOPIA_FFMPEG names a Firefox library directory in the session's XDG_RUNTIME_DIR.
 # See docs/browser-video-study.md for clips, limits and the meaning of the columns.
 set -eu
 here=$(dirname "$(readlink -f "$0")")
 bench=$here/web-video-bench
+config=$here/config/mfc-stateful
 films=${SINOPIA_FILMS:-/run/films}
 seconds=${SINOPIA_SECONDS:-12}
 mode=${1:-}
@@ -14,13 +17,19 @@ case "$mode" in
     *) echo "Use check, plan or run" >&2; exit 2 ;;
 esac
 case "$seconds" in ''|*[!0-9]*|0*) exit 2 ;; esac
-[ "$seconds" -ge 10 ] || { echo 'Minimum window is 10 seconds' >&2; exit 2; }
+[ "${SINOPIA_VIEW:-0}" = 1 ] || [ "$seconds" -ge 10 ] ||
+    { echo 'Minimum measurement window is 10 seconds' >&2; exit 2; }
 [ "$#" -gt 0 ] || set -- gst web firefox chromium brave vivaldi ungoogled
 
 session() { "$bench" --session "$@"; }
 installed() {
     printf '%s\n' "$apps" | awk -v app="$1" '$1 == app && $2 == "stable" {print $3}'
 }
+flatpak_devices() {
+    session flatpak info "--$scope" --show-permissions "$app//stable" |
+        awk '/^devices=/ { sub(/^devices=/, ""); print }'
+}
+node_path() { awk -v role="$1" '$1 == role { print $2 }' "$config/decoder-nodes.tsv"; }
 if [ "$mode" != plan ]; then
     apps=$(session flatpak list --app --columns=application,branch,installation)
 fi
@@ -37,22 +46,13 @@ if [ "$mode" = check ]; then
         grep -Ei 'Platform(\.GL\.|\.ffmpeg|\.codecs|[[:space:]])' || :
     session flatpak --gl-drivers
     session ffmpeg -hide_banner -decoders 2>/dev/null | grep v4l2m2m || :
-    for name in /sys/class/video4linux/video*/name; do
-        [ -r "$name" ] || continue
-        node=/dev/$(basename "$(dirname "$name")")
-        printf '%s %s\n' "$node" "$(cat "$name")"
-        if [ "$(cat "$name")" = s5p-mfc-dec ]; then
-            session test -r "$node" && session test -w "$node" && echo 'session: rw' || echo 'session: no rw'
-            if command -v v4l2-ctl >/dev/null; then
-                session v4l2-ctl -d "$node" -D --list-formats-out --list-formats || :
-            else
-                echo 'v4l2-ctl missing'
-            fi
-        fi
-    done
+    while read -r role node name; do
+        printf '%s %s %s\n' "$role" "$node" "$name"
+        session "$here/mfc-decode-test" --probe-node "$role" || :
+    done < "$config/decoder-nodes.tsv"
 fi
 
-run_one() {
+run_one() (
     label=$1
     shift
     if [ "$mode" = plan ]; then
@@ -60,26 +60,75 @@ run_one() {
         return
     fi
     printf '%-18s %-14s ' "$label" "$clip"
-    if ! session test -r "$films/$clip"; then
+    if ! session test -r "${SINOPIA_FILM_FILE:-$films/$clip}"; then
         echo 'missing clip'
         return
     fi
+    role=
+    expected_device=
+    case "$kind:${SINOPIA_V4L2:-0}" in
+        gst:*|web:*) role=legacy ;;
+        *:1) role=stateful ;;
+    esac
+    if [ -n "$role" ]; then
+        expected_device=$(node_path "$role")
+        if [ "$kind" = firefox ] && [ -n "${SINOPIA_FFMPEG:-}" ]; then
+            expected_device=${SINOPIA_V4L2_DEVICE:-$expected_device}
+        fi
+        if ! session "$here/mfc-decode-test" --probe-node "$role" --device "$expected_device" >/dev/null; then
+            echo "wrong or unavailable decoder node ($role $expected_device)"
+            return 2
+        fi
+    fi
     if [ "$kind" != gst ] && [ "$kind" != web ]; then
         profile=$(session sh -ec 'mktemp -d "$XDG_RUNTIME_DIR/sinopia-profile.XXXXXXXX"')
+        keep_profile=no
+        trap 'if [ "$keep_profile" = no ]; then session rm -rf -- "$profile"; fi' EXIT
+    fi
+    ffmpeg=
+    if [ "$kind" = firefox ] && [ -n "${SINOPIA_FFMPEG:-}" ]; then
+        case "$SINOPIA_FFMPEG" in .*|*[!A-Za-z0-9._-]*) echo 'invalid SINOPIA_FFMPEG' >&2; exit 2 ;; esac
+        ffmpeg=${profile%/*}/$SINOPIA_FFMPEG
+        case "$scope" in rpm) abi=63 ;; *) abi=61 ;; esac
+        if ! session test -r "$ffmpeg/libavcodec.so.$abi"; then
+            echo "missing private Firefox FFmpeg ABI $abi" >&2
+            exit 2
+        fi
     fi
     if [ "$scope" != rpm ]; then
         set -- flatpak run "--$scope" --branch=stable
         if [ "$kind" != web ]; then set -- "$@" "--filesystem=xdg-run/${profile##*/}"; fi
-        if [ "${SINOPIA_ALL_DEVICES:-0}" = 1 ]; then set -- "$@" --device=all; fi
+        if [ "${SINOPIA_ALL_DEVICES:-0}" = 1 ]; then
+            case ";$(flatpak_devices);" in
+                *';all;'*) ;;
+                *) set -- "$@" --device=all ;;
+            esac
+        fi
         case "${SINOPIA_GL:-}" in
             xclipse|host)
-                gl=/usr/lib/aarch64-linux-gnu/GL/$SINOPIA_GL
-                set -- "$@" "--env=VK_DRIVER_FILES=$gl/vulkan/icd.d/xclipse.json" \
-                    "--env=DRIRC_CONFIGDIR=$gl/drirc.d" --env=LIBGL_DEBUG=verbose ;;
+                while IFS= read -r setting; do
+                    case "$setting" in
+                        *=*) setting=$(printf '%s\n' "$setting" | sed "s@/GL/xclipse/@/GL/$SINOPIA_GL/@")
+                             set -- "$@" "--env=$setting" ;;
+                    esac
+                done < "$config/flatpak-gl.ini"
+                set -- "$@" --env=LIBGL_DEBUG=verbose ;;
             '') ;;
             *) exit 2 ;;
         esac
+        if [ -n "$ffmpeg" ]; then
+            set -- "$@" "--filesystem=xdg-run/$SINOPIA_FFMPEG:ro" "--env=LD_LIBRARY_PATH=$ffmpeg"
+            if [ -n "$expected_device" ]; then
+                set -- "$@" "--env=SINOPIA_V4L2_DEVICE=$expected_device"
+            fi
+        fi
         set -- "$@" "$app"
+    elif [ -n "$ffmpeg" ]; then
+        if [ -n "$expected_device" ]; then
+            set -- env "LD_LIBRARY_PATH=$ffmpeg" "SINOPIA_V4L2_DEVICE=$expected_device" "$@"
+        else
+            set -- env "LD_LIBRARY_PATH=$ffmpeg" "$@"
+        fi
     fi
     if [ "$kind" = gst ]; then
         set -- "$@" -v playbin3 "uri=file://$films/$clip" \
@@ -88,26 +137,44 @@ run_one() {
         set -- "$@" --private-instance
     else
         if [ "$kind" = firefox ]; then
+            if [ "${SINOPIA_V4L2:-0}" = 1 ]; then
+                pref='' value=''
+                case ${SINOPIA_FRAME_STUDY:-} in
+                    copy|direct)
+                        pref=media.ffmpeg.vaapi.force-surface-zero-copy
+                        value=0
+                        if [ "$SINOPIA_FRAME_STUDY" = direct ]; then value=1; fi ;;
+                    queue) pref=media.video-queue.hw-accel-size; value=6 ;;
+                esac
+                session sh -ec '
+                    cat > "$1/user.js"
+                    if [ -n "$2" ]; then
+                        printf "user_pref(\"%s\", %s);\n" "$2" "$3" >> "$1/user.js"
+                    fi' sh "$profile" "$pref" "$value" < "$config/firefox-user.js"
+            fi
             set -- "$@" --no-remote --profile "$profile"
         else
             set -- "$@" --user-data-dir="$profile" --no-first-run --no-default-browser-check \
                 --ozone-platform=wayland --autoplay-policy=no-user-gesture-required --enable-logging=stderr
             if [ "${SINOPIA_V4L2:-0}" = 1 ]; then
-                set -- "$@" --use-gl=angle --use-angle=gl '--vmodule=v4l2*=3,video_decoder_pipeline*=3' \
-                    --enable-features=AcceleratedVideoDecoder,PreferV4L2VideoAcceleration,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL
+                while IFS= read -r flag; do
+                    set -- "$@" "$flag"
+                done < "$config/chromium-v4l2.flags"
             fi
         fi
     fi
     if [ "${SINOPIA_DIAG:-0}" = 1 ]; then
         umask 077
-        mkdir -p "$here/out"
-        SINOPIA_TRACE_DIR=$(mktemp -d "$here/out/$label-$clip.XXXXXXXX")
+        trace_root=${SINOPIA_TRACE_ROOT:-$here/out}
+        mkdir -p "$trace_root"
+        SINOPIA_TRACE_DIR=$(mktemp -d "$trace_root/$label-$clip.XXXXXXXX")
         export SINOPIA_TRACE_DIR
         printf '%s\n' "$SINOPIA_TRACE_DIR" >&2
     fi
     rc=0
-    SINOPIA_MATRIX=$kind SINOPIA_FILMS=$films "$bench" "$seconds" "f=$clip" "$@" || rc=$?
-    if [ "${SINOPIA_DIAG:-0}" = 1 ]; then
+    SINOPIA_MATRIX=$kind SINOPIA_FILMS=$films "$bench" "$seconds" "f=$clip${SINOPIA_QUERY:+&$SINOPIA_QUERY}" "$@" || rc=$?
+    if [ "$rc" -eq 3 ]; then keep_profile=yes; fi
+    if [ "${SINOPIA_DIAG:-0}" = 1 ] && [ "${SINOPIA_SUMMARY_ONLY:-0}" != 1 ]; then
         # Reserve space for the first page events even if GStreamer is noisy.
         (
             grep -Ei 'GET |event=|exception|rejected|console=|error=|paused=' "$SINOPIA_TRACE_DIR/page.log" 2>/dev/null | head -10
@@ -117,23 +184,19 @@ run_one() {
     fi
     case "$rc" in
         0) ;;
-        1) echo 'bench failed' ;;
+        1) echo 'bench failed'
+           if [ "${SINOPIA_SUMMARY_ONLY:-0}" = 1 ]; then exit 1; fi ;;
         *) exit "$rc" ;;
     esac
-}
+)
 
-[ "$mode" != run ] || printf '%-18s %-14s %s\n' player clip 'shown lost cpu-ms holder notes'
+[ "$mode" != run ] || [ "${SINOPIA_SUMMARY_ONLY:-0}" = 1 ] || printf '%-18s %-14s %s\n' player clip 'shown lost cpu-ms holder notes'
 for kind do
-    case "$kind" in
-        gst) exe=gst-launch-1.0 app= ;;
-        web) exe=epiphany app=org.gnome.Epiphany ;;
-        firefox) exe=firefox app=org.mozilla.firefox ;;
-        chromium) exe=chromium app=org.chromium.Chromium ;;
-        brave) exe=brave-browser app=com.brave.Browser ;;
-        vivaldi) exe=vivaldi app=com.vivaldi.Vivaldi ;;
-        ungoogled) exe=ungoogled-chromium app=io.github.ungoogled_software.ungoogled_chromium ;;
-        *) echo "Unknown player" >&2; exit 2 ;;
-    esac
+    player=$(awk -v player="$kind" '$1 == player { print $2, $3 }' "$config/browser-packages.tsv")
+    [ -n "$player" ] || { echo "Unknown player" >&2; exit 2; }
+    exe=${player%% *}
+    app=${player#* }
+    [ "$app" != - ] || app=
     scopes=
     if [ "$mode" = plan ]; then
         scopes=plan
@@ -149,7 +212,7 @@ for kind do
             if [ "$scope" != rpm ]; then
                 echo "$scope $app"
                 session flatpak info "--$scope" --show-runtime --show-commit "$app//stable"
-                session flatpak info "--$scope" --show-permissions "$app//stable" | grep '^devices=' || :
+                printf 'devices=%s\n' "$(flatpak_devices)"
             fi
             continue
         fi
@@ -158,6 +221,7 @@ for kind do
             for height in ${SINOPIA_HEIGHTS:-720 1080 1440 2160}; do
                 case "$height" in 720|1080|1440|2160) ;; *) exit 2 ;; esac
                 clip=$codec-$height.$ext
+                if [ -n "${SINOPIA_FILM_FILE:-}" ]; then clip=film; fi
                 case "$scope" in
                     plan) run_one "$kind" ;;
                     *) run_one "$kind-$scope" "$exe" ;;

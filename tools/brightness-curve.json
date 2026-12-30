@@ -1,0 +1,11 @@
+{
+  "panel_connector": "DSI-1",
+  "panel_min": 1,
+  "panel_max": 300,
+  "points": [[0.4, 0.0], [1, 0.015], [5, 0.08], [30, 0.27], [100, 0.48], [300, 0.67], [1500, 0.86], [10000, 1.0]],
+  "panel_tick_ms": 50,
+  "takeover_s": 2.0,
+  "idle_ramp_s": 2.0,
+  "idle_delay_fraction": 0.5,
+  "idle_delay_if_blanking_disabled_s": 60
+}

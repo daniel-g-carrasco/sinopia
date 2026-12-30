@@ -20,6 +20,7 @@ seat=$(loginctl show-seat seat0 -p ActiveSession --value) || exit 1
     [ "$(loginctl show-session "$seat" -p Class --value)" = user ] || exit 1
 uid=$(loginctl show-session "$seat" -p User --value) || exit 1
 runtime=/run/user/$uid
+if [ "$1" = --session-id ]; then printf '%s\n' "$seat"; exit 0; fi
 session() {
     if [ "$EUID" = 0 ]; then
         runuser -u "$(id -nu "$uid")" -- env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" "$@"
@@ -67,6 +68,27 @@ family() {
     echo "$1"
     for child in $(pgrep -P "$1"); do family "$child"; done
 }
+mfc_holders() {
+    local pid _role node name kind comm fd device
+    local config=$here/config/mfc-stateful/decoder-nodes.tsv
+    [ -r "$config" ] || return 0
+    for pid in $(family "$main"); do
+        kind=process
+        if grep -zFxq -- '--type=gpu-process' "/proc/$pid/cmdline" 2>/dev/null; then kind=gpu; fi
+        comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
+        while read -r _role node name; do
+            [ "$(cat "/sys/class/video4linux/${node##*/}/name" 2>/dev/null)" = "$name" ] || continue
+            device=$(stat -Lc '%t:%T' "$node" 2>/dev/null) || continue
+            # One directory scan instead of starting readlink for every descriptor.
+            while IFS= read -r -d '' fd; do
+                [ "$(stat -Lc '%t:%T' "$fd" 2>/dev/null)" = "$device" ] || continue
+                printf '%s %s %s %s\n' "$kind" "$pid" "${node##*/}" "${comm// /_}"
+                break
+            done < <(find "/proc/$pid/fd/" -maxdepth 1 -lname '/dev/*' -print0 2>/dev/null)
+        done < "$config"
+    done | LC_ALL=C sort -u
+}
+
 groups() {
     for pid in $(family "$main"); do sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null; done | sort -u
 }
@@ -141,7 +163,7 @@ frames() {
 # Keep only known diagnostic strings. URLs, paths, arbitrary process names and
 # the rest of the journal stay out of the result.
 notes() {
-    messages "$player" | grep -Eio 'v4l2(h26[45]|vp[89])dec|[[:alnum:]]+_v4l2m2m|av1dec|vp9dec|VideoDecoderPipeline|FFmpegVideoDecoder|V4L2VideoDecoder|Dav1dVideoDecoder|PIPELINE_ERROR_[A-Z_]+|IS_MUTABLE|unknown colorspace 0|clock problem|Caught recursion|SIGILL|not-negotiated|missing plugin|llvmpipe|zink|DMABuf' |
+    messages "$player" | grep -Eio 'v4l2(h26[45]|vp[89])dec|[[:alnum:]]+_v4l2m2m|av1dec|vp9dec|VideoDecoderPipeline|FFmpegVideoDecoder|V4L2(Stateful)?VideoDecoder|v4l2_stateful_video_decoder|Dav1dVideoDecoder|PIPELINE_ERROR_[A-Z_]+|IS_MUTABLE|unknown colorspace 0|clock problem|Caught recursion|SIGILL|not-negotiated|missing plugin|llvmpipe|zink|DMABuf' |
         sort -fu | paste -sd, -
 }
 display() {
@@ -224,7 +246,17 @@ session busctl --user set-property org.gnome.Shell /org/gnome/Shell org.gnome.Sh
 setenv=()
 case "$matrix" in
     web|gst) setenv+=("--setenv=GST_DEBUG=2,v4l2videodec:4" --setenv=GST_DEBUG_NO_COLOR=1) ;;
-    firefox) setenv+=(--setenv=MOZ_LOG=PlatformDecoderModule:4) ;;
+    firefox)
+        if [ "${SINOPIA_V4L2:-0}" = 1 ]; then
+            moz_log=PlatformDecoderModule:5,FFmpegVideo:5,FFmpegLib:5
+            case ${SINOPIA_FRAME_STUDY:-} in
+                light) moz_log=FFmpegVideo:4 ;;
+                detail|queue|copy|direct) moz_log=FFmpegVideo:4,FFmpegLib:4,MediaDecoder:5,MediaFormatReader:5,Dmabuf:4 ;;
+            esac
+            setenv+=("--setenv=MOZ_LOG=$moz_log")
+        else
+            setenv+=(--setenv=MOZ_LOG=PlatformDecoderModule:4)
+        fi ;;
 esac
 if [ -n "${SINOPIA_TRACE_DIR:-}" ]; then
     query="$query&diag=1"
@@ -234,7 +266,7 @@ for pair in ${SINOPIA_BENCH_ENV:-}; do setenv+=("--setenv=$pair"); done
 launch() {
     local unit=$1
     shift
-    local cmd=(systemd-run --user --quiet --collect --unit="$unit.service" -p TimeoutStopSec=5 -p KillMode=control-group)
+    local cmd=(systemd-run --user --quiet --collect --expand-environment=no --unit="$unit.service" -p TimeoutStopSec=5 -p KillMode=control-group)
     launched+=("$unit")
     if [ -z "$out" ]; then session "${cmd[@]}" "$@"; return; fi
     local log=player limit=$((seconds + warm + 20))
@@ -250,7 +282,11 @@ launch() {
     return 1
 }
 if [ "$matrix" != gst ]; then
-    launch "$server" python3 "$here/web-video-test" "$films" $port || exit 1
+    if [ -n "${SINOPIA_FILM_FILE:-}" ]; then
+        launch "$server" python3 "$here/web-video-test" --single-file "$SINOPIA_FILM_FILE" "$port" || exit 1
+    else
+        launch "$server" python3 "$here/web-video-test" "$films" "$port" || exit 1
+    fi
     if [ "$port" = 0 ]; then
         for _ in {1..50}; do
             port=$(report listening | head -1)
@@ -262,7 +298,13 @@ if [ "$matrix" != gst ]; then
     set -- "$@" "http://127.0.0.1:$port/?$query"
 fi
 if [ -n "$matrix" ] && [ "$1" = flatpak ]; then
-    if [ -n "${SINOPIA_GL:-}" ]; then setenv+=("--setenv=FLATPAK_GL_DRIVERS=$SINOPIA_GL:default"); fi
+    case "${SINOPIA_GL:-}" in
+        xclipse)
+            drivers=$(awk -F= '$1 == "FLATPAK_GL_DRIVERS" { print $2 }'                 "$here/config/mfc-stateful/usr/lib/environment.d/70-sinopia-flatpak-gl.conf")
+            [ -n "$drivers" ] || exit 1
+            setenv+=("--setenv=FLATPAK_GL_DRIVERS=$drivers") ;;
+        host) setenv+=("--setenv=FLATPAK_GL_DRIVERS=host:default") ;;
+    esac
     instance_file=$(session mktemp "$runtime/sinopia-instance.XXXXXXXX") || exit 1
     # Keep a parent in the service even if flatpak moves into app.slice.
     shift 2
@@ -271,6 +313,20 @@ fi
 launch "$player" "${setenv[@]}" -- "$@" || exit 1
 main=$(session systemctl --user show -p MainPID --value "$player")
 [[ $main =~ ^[1-9][0-9]*$ ]] || exit 1
+
+if [ "${SINOPIA_VIEW:-0}" = 1 ]; then
+    for ((i=0; i<warm; i++)); do
+        if messages "$server" | grep 'event=playing' >/dev/null; then
+            sleep "$seconds"
+            echo "viewing window=${seconds}s"
+            exit 0
+        fi
+        session systemctl --user is-active --quiet "$player.service" || break
+        sleep 1
+    done
+    echo 'startup-timeout'
+    exit 1
+fi
 
 started=0 finished=0
 if [ -n "$matrix" ]; then
@@ -290,41 +346,50 @@ if [ -n "$matrix" ]; then
 else
     sleep "$warm"
 fi
+study=${SINOPIA_FRAME_STUDY:-}
+if [ -n "$study" ]; then
+    [ -n "${SINOPIA_TRACE_DIR:-}" ] || exit 1
+    first_holders=$(mfc_holders)
+fi
 before=$(groups)
 shell=0
 [ -n "$matrix" ] || shell=$(shell_spent)
 browser=$(spent)
-started=$(date +%s.%6N)
-sleep "$seconds"
-finished=$(date +%s.%6N)
+if [ -n "$study" ]; then
+    python3 -I -B "$here/frame-study.py" measure "$out" "$main" "$seconds" || exit 1
+else
+    first_holders=$(mfc_holders)
+    started=$(date +%s.%6N)
+    sleep "$seconds"
+    finished=$(date +%s.%6N)
+fi
 browser=$(($(spent) - browser))
 [ -n "$matrix" ] || shell=$(($(shell_spent) - shell))
 after=$(groups)
-read -r shown dropped samples span error < <(frames)
+if [ -z "$study" ]; then
+    read -r shown dropped samples span error < <(frames)
+fi
+last_holders=$(mfc_holders)
+if [ -n "$study" ]; then
+    summary=$(python3 -I -B "$here/frame-study.py" report "$out") || exit 1
+    read -r shown dropped samples span error <<< "$summary"
+fi
 
 holder=no
 icd=
+observed=$(printf '%s\n%s\n' "$first_holders" "$last_holders" |
+    LC_ALL=C sort -u | awk 'NF { print $4 "@" $3 }' | paste -sd, -)
+same_holders=$(LC_ALL=C comm -12 <(printf '%s\n' "$first_holders") <(printf '%s\n' "$last_holders"))
+gpu_stable=$(awk '$1 == "gpu" { print $2 "@" $3 }' <<< "$same_holders" | paste -sd, -)
+mfc_stable=$(awk 'NF { print $2 "@" $3 }' <<< "$same_holders" | paste -sd, -)
 for pid in $(family "$main"); do
     if [ -n "${SINOPIA_GL:-}" ] && grep -q '/libvulkan_xclipse.so' "/proc/$pid/maps" 2>/dev/null; then
         icd=xclipse-mapped
     fi
-    if ! ls "/proc/$pid/fd" >/dev/null 2>&1; then
-        [ "$holder" != no ] || holder=unknown
-        continue
-    fi
-    for node in $(find "/proc/$pid/fd" -lname '/dev/video[0-9]*' -printf '%l\n' 2>/dev/null | sort -u); do
-        [[ $node =~ ^/dev/video[0-9]+$ ]] || continue
-        name=$(cat "/proc/$pid/comm" 2>/dev/null)
-        case "$name" in
-            gst-launch*|WebKit*|epiphany|firefox*|RDD*|chrom*|brave*|vivaldi*) ;;
-            *) name=pid$pid ;;
-        esac
-        holder=${name// /_}@${node##*/}
-        if [ "$(cat "/sys/class/video4linux/${node##*/}/name" 2>/dev/null)" = s5p-mfc-dec ]; then
-            break 2
-        fi
-    done
+    if ! ls "/proc/$pid/fd" >/dev/null 2>&1; then holder=unknown; fi
 done
+holder=${observed:-$holder}
+
 if [ -n "$matrix" ]; then
     cpu=$((browser / 1000))
     if [ "$before" != "$after" ] || [ -z "$before" ] || [ "$browser" -le 0 ]; then cpu=-; fi
@@ -332,7 +397,20 @@ if [ -n "$matrix" ]; then
     [ -d "/proc/$main" ] || error="exited $error"
     [ "$(display get)" = "i 0" ] || error="screen-off $error"
     locked && error="session-locked $error"
-    echo "$shown $dropped $cpu $holder n=$samples window=${seconds}s reports=${span}s $icd $error $(notes)"
+    actions=
+    case "$query" in
+        *'&seek='*|*'&pause='*)
+            actions=$(messages "$server" | awk '{
+                action = status = ""
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^action=/) action = substr($i, 8)
+                    if ($i ~ /^status=/) status = substr($i, 8)
+                }
+                if (action != "" && status == "ok") print action
+                if (status == "error") print "failure"
+            }' | paste -sd, -) ;;
+    esac
+    echo "$shown $dropped $cpu $holder n=$samples window=${seconds}s reports=${span}s $icd ${gpu_stable:+gpu-stable=$gpu_stable} ${mfc_stable:+mfc-stable=$mfc_stable} $error ${actions:+actions=$actions} $(notes)"
     exit 0
 fi
 echo "$query: alive=$([ -d "/proc/$main" ] && echo yes || echo no)" \

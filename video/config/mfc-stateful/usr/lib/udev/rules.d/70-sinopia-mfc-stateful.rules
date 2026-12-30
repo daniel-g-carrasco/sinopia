@@ -1,0 +1,1 @@
+SUBSYSTEM=="video4linux", KERNEL=="video5", ATTR{name}=="s5p-mfc-dec-stateful", SYMLINK+="sinopia-mfc-stateful", TAG+="uaccess"

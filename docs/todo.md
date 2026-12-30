@@ -140,11 +140,11 @@ Other kernel items:
   Separate it from the direct site's error after pause. Trace the next
   request, player and MSE state, quality changes and audio clock using the
   [two reproductions](browser-video-study.md#two-youtube-failures-to-reproduce-separately).
-  Firefox and Chromium used software on Leap. First check whether Firefox
-  rejects the raw CAPTURE formats, then PRIME export and two-object import.
-  Try the arm64 ungoogled Flatpak before rebuilding Chromium. It has the
-  stateful backend but needs source change events even to start, and
-  rejects stateful HEVC. [Repeat the Ladybird tests](ladybird-study.md#test-order-for-the-coordinator)
+  The first Leap trials used software in Firefox and Chromium. Later Sinopia trials
+  proved H.264 hardware decoding in Firefox and ungoogled Chromium on the R09
+  stateful node. The owner checked the picture in both. The trial browsers stay
+  installed on the tablet by the owner's decision. Use the [video trial table](video-trials.md)
+  for HEVC, VP9, pause, seek and adaptive playback. [Repeat the Ladybird tests](ladybird-study.md#test-order-for-the-coordinator)
   on 6.6.165 before changing the kernel. FFmpeg works with VP9 (two more
   patches), but Leap's build has no wrapper for H.264 and HEVC: a player built on it (mpv) is to try with
   another build. Report GStreamer's IS_MUTABLE warning in the V4L2
@@ -166,6 +166,16 @@ Other kernel items:
 - **Android on our kernel**: boots, plays sound and turns Bluetooth on; camera, modem and long use are left.
 - **Podman as root on the previous kernel:** `CGROUP_PIDS` is missing and it needs `--cgroups=disabled`.
   Try normal cgroups and a bridge network with the full kernel.
+
+## Video in the system image
+
+The installed test setup proved the browser path. These pieces still need to go into a reproducible image.
+
+- Include the R09 stateful `exynos_mfc.ko` in the boot probe's module set and retain the legacy decoder used by GStreamer and GNOME Web.
+- Install the udev rule for the stateful MFC node from [the image configuration](../video/config/mfc-stateful/).
+- Include the matching xclipse GL extensions in the Flatpak installation and apply the driver environment and per-application overrides.
+- Install the FFmpeg ABI 61 libraries built with the V4L2 M2M path, expose them read-only to Firefox, and carry the tested Firefox preferences.
+- Apply the stateful V4L2 options from `chromium-v4l2.flags` to ungoogled Chromium. Verify launch, rendering and decoder use with a normal profile after an image boot.
 
 ## Hardware not working yet, or untested
 
@@ -190,8 +200,11 @@ proposed order are in `docs/hardware.md`. In short:
   `TAS25XX_ALGO_DIGITAL_GAIN` and the amplifiers' calibration. Then: what the speaker protection does at high
   volume, the `TDMError` 0.85 s after every start from closed, the other routes. **To be heard:** the start of
   a sound after silence, now that the speakers' route is set when the sink opens (`docs/hardware.md`, 4.9).
-- Automatic brightness: the waiting times and margins in `sensors/sinopia-sensors` are a first guess; adjust
-  them after some days of use. The sensor sits behind the panel and also sees the screen's own light.
+- **Automatic brightness and unlock.** Covering both bezel sensors brought the single GNOME reading to 0.4 lux. A
+  90 s brightness run logged 450 panel samples and a 92→300 transition. Cover/uncover timing is still open.
+  A separate 450-sample run measured four screen-on to unlock intervals of 6.6–8.4 s including user input.
+  Record presentation timing and run the [reversible comparisons](desktop-feel.md#unlock-comparisons)
+  before changing the compositor, sensor filter or dimming policy.
 - Microphones: both record through PipeWire ("Microphones"), 40 dB of gain and a limiter. To do: judge a voice
   by ear with the limiter, find which microphone is where, and for calls what Android does besides the gain:
   noise suppression and echo cancelling (PipeWire's echo-cancel module with WebRTC is installed, not tried).
@@ -236,17 +249,23 @@ proposed order are in `docs/hardware.md`. In short:
 - GNOME Shell ended with a segmentation fault twice while being used (2026-12-28 19:54 and 23:24 UTC); the
   session closes and the login screen comes back, where the test user cannot log in (no password, restart the
   display manager). No core was kept either time; since 2026-12-29 they are, as files (item 1 above).
-- **Modem: 5 GHz and the SIM.** Done on 2026-12-30: our loader starts the modem and it reaches ONLINE
-  ([modem study](modem-study.md), section 4, outcome of trials 1 to 5). 5 GHz did not come back with that
-  alone, and the modem gives up 14 s after a client that does not answer shows up. Next: Samsung's radio
-  service in a confined Android root (trial 6), which both 5 GHz and the SIM need. Also to read: the
-  modem's crash reason after the silent-client test.
+- **Modem: 5 GHz and the SIM.** The loader reached ONLINE, but the confined radio trial lost it after about 17 s.
+  Passive reading saw three unanswered requests on channel 35. Mobile service and 5 GHz Wi-Fi remain open.
+  The secure-world daemons reached Ready with the driver at step 4a. At step 4b, `vaultkeeperd` started
+  but the native service timed out and `steady` was absent from the sandbox. R21 adds a read-only boot
+  inventory and a diskless VM test. A further tablet trial needs a separate owner decision.
+  [Android trials](android-trials.md) and [modem study](modem-study.md).
 - Turning the panel back on after really powering it off: today the power key only turns off backlight, touch and
   pen (`docs/boot-probe.md`, section 13).
-- To be tried with no further work: automatic brightness, suspend, USB host mode, USB-C headphones, pen
+- To be tried with no further work: suspend, USB host mode, USB-C headphones, pen
   and palm rejection under GNOME (Xournal++ is installed on the test system for it). GNOME's on-screen
   keyboard works (2026-12-29).
-- GPS still needs Android services. For [cameras and fingerprint](fingerprint-camera-study.md), test the confined HALs in stages.
+- **Cameras.** The confined stock service produced rear 1280×720 and 4128×3096 I420 frames. R17 produced a
+  rear 4128×3096 still in 59 s after exposure and focus settled, and a real front 1280×720 frame in 63 s.
+  The rear frame judged in dim light had heavy noise. The service JPEG trial failed and the HAL advertised
+  no RAW. Work remains on image quality, capture time and integration with camera applications.
+  [Camera trials](camera-trials.md).
+- GPS still needs Android services. The [fingerprint reader](fingerprint-camera-study.md) is still untested in the confined runtime.
 - `install.sh` puts `sensors/`, `input/`, `audio/`, `bluetooth/` and `wifi/` into a system, builds
   `audio/pcm-hold.c` when needed and enables the services (tried on the test system, 2026-12-29). Left: the GPU
   driver, which has its own two steps (`gpu/radv.sh`, `gpu/install.sh`); a real package once

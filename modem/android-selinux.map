@@ -1,0 +1,15 @@
+LIBSELINUX_R {
+    global:
+        getcon;
+        getpeercon;
+        getpidcon;
+        selinux_check_access;
+        selinux_status_open;
+        selinux_status_updated;
+};
+
+SINOPIA_TRIAL {
+    global:
+        CgroupsAvailable;
+    local: *;
+};

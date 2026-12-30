@@ -11,7 +11,7 @@ drawing underneath, on a tablet made for a pen.
 > tripped Knox permanently.
 > If you repeat these steps, you do so at your own risk.
 
-Feature table last updated: 2026-12-30.
+Feature table last updated on the evening of 2026-12-30.
 
 ## At a glance
 
@@ -79,12 +79,13 @@ from logs or from the spec sheet say so in the note.
 | GNOME on Wayland with the GPU | ✅ | needs the patched `exynos-drm.ko` (`docs/gpu-study.md`); 85 to 89 frames a second on the 90 Hz panel once the compositor is kept on the fast cores (`session/`) |
 | Fractional scaling | ✅ | set to 1.5 |
 | Brightness | ✅ | from GNOME too |
-| Automatic brightness | ⚠️ | GNOME follows the light sensor; `sinopia-sensors` makes the level wait and glide as Android does, to be judged in use |
-| Screen off and on | ⚠️ | the power key turns the screen off, locking it, and on again in GNOME; touch and pen sleep meanwhile and are back 0.3 s after the screen (`input/`); no long press, no double tap to wake |
+| Automatic brightness | ⚠️ | GNOME receives one reading from the two bezel sensors. Covering both dropped it to 0.4 lux. A 90 s recording captured a panel change from 92 to 300. Guided timing and tuning are open. [Measurements](docs/desktop-feel.md#what-the-four-readings-establish) |
+| Screen off, on and unlock | ⚠️ | The power key locks and wakes GNOME. Touch and pen return about 0.3 s after the screen (`input/`). Four screen-on to unlock intervals took 6.6–8.4 s, including human input. Frame timing is still open. No long press or double tap to wake. [Trials](docs/desktop-feel.md#unlock-comparisons) |
 | Rotation | ⚠️ | the screen follows the tablet, after it has been held the new way for 0.7 s; the turn itself is not animated (GNOME); the direction is right on all four sides (tested 2026-12-29) |
 | wlroots compositors (sway) with the GPU | ❌ | they only start with software rendering |
 | Video decoding (MFC) | ⚠️ | with seven patches to Samsung's driver GStreamer decodes H.264, HEVC and VP9 in hardware, up to 4K at 60 frames per second, with seeking, and a player (`playbin3`) picks the hardware by itself. The chip has no AV1. On the screen through OpenGL, as players do, 4K at 60 shows every frame; GNOME's video player uses the hardware too. The compositor itself does not take video frames yet. FFmpeg works with VP9 (Leap's build has no wrapper for H.264 and HEVC); 10 bit and the encoders are not tried |
-| Web browser (GNOME Web) | ⚠️ | Leap's WebKitGTK crashes on this processor (it is marked for BTI, its interpreter is not written for it); with `web/` it runs, and plays H.264, HEVC (4K at 60) and VP9 from a test page and an adaptive stream up to 4K through the hardware decoder. A page that copies the film into a canvas works with GStreamer's OpenGL library rebuilt with a patch (`video/gstgl.sh`). YouTube embedded stops after 45 seconds, in Firefox and Chromium too. Those two run, draw with the GPU and decode in software: no H.264 above 720p, no HEVC; Ladybird failed on Leap and [needs a repeat on 6.6.165](docs/ladybird-study.md) |
+| GNOME Web | ⚠️ | The legacy MFC node decoded H.264 720p on Sinopia. The earlier Leap trials also covered HEVC and VP9. The WebKitGTK workarounds and YouTube failures are tracked in the [browser study](docs/browser-video-study.md). |
+| Firefox and ungoogled Chromium | ⚠️ | Both trial Flatpaks decoded H.264 in hardware on the tablet with the R09 stateful MFC module and xclipse graphics extensions. The owner checked the picture in both. The image still needs the tested configuration. Other codecs, seeking and adaptive streams remain open. [Trials](docs/video-trials.md) |
 | Video out from the USB-C port | ➖ | USB 2.0 without video output, per Samsung's spec sheet |
 
 ### Input
@@ -107,7 +108,7 @@ from logs or from the spec sheet say so in the note.
 | Wi-Fi, 5 GHz | ❌ | under Android it depends on the modem having started ([tests](docs/hardware.md#410-wi-fi-the-country-and-a-5-ghz-band-that-hears-nothing)); starting the modem alone under Linux was not enough ([trials](docs/modem-study.md)) |
 | Network over the USB cable | ✅ | the tablet shows up as a network card: SSH from the computer |
 | Bluetooth | ⚠️ | powers on under BlueZ with a patched driver (`bluetooth/`); a headset pairs and connects |
-| 5G/LTE modem, SIM, eSIM | ❌ | the modem starts under Linux with our loader (`modem/`) and reaches ONLINE; nothing talks to it yet, so no network and no SIM. [Study and trials](docs/modem-study.md) |
+| 5G/LTE modem, SIM, eSIM | ❌ | The modem reaches ONLINE briefly. Service, SIM and 5 GHz Wi-Fi remain unavailable. In the confined Android root, secure-world trial step 4a reached Ready. At step 4b, the VaultKeeper native service timed out. [Android trials](docs/android-trials.md) |
 | GPS | ❌ | goes through the modem |
 | NFC | ➖ | absent, per Samsung's spec sheet |
 
@@ -124,15 +125,15 @@ from logs or from the spec sheet say so in the note.
 
 | Feature | Status | Notes |
 |---|---|---|
-| Rear, 13 MP | ❌ | Samsung driver with no free user-space side |
-| Front, 12 MP | ❌ | same |
+| Rear, 13 MP | ⚠️ | The confined stock service captured YUV at 1280×720 and at 4128×3096. A full-size R17 still followed exposure and focus convergence. About 60 s from cold, with heavy noise seen in dim light. The service JPEG trial failed. The HAL advertised no RAW, and camera apps have no integration. [Trials](docs/camera-trials.md) |
+| Front, 12 MP | ⚠️ | The confined stock service produced a real 1280×720 YUV image in 63 s from cold with R17. Camera apps have no integration. [Trials](docs/camera-trials.md) |
 
 ### Sensors
 
 | Feature | Status | Notes |
 |---|---|---|
 | Accelerometer | ✅ | read through `sensors/sinopia-sensors`, which offers it to GNOME |
-| Light sensor | ✅ | same |
+| Ambient light | ✅ | Two bezel sensors provide one value to GNOME through `sensors/sinopia-sensors`. |
 | Gyroscope | ❔ | detected by the sensor hub; nothing reads it |
 | Compass | ❔ | same |
 | Fingerprint reader | ❌ | Goodix, works through the secure world (TrustZone) |
@@ -197,6 +198,7 @@ The order of the steps is the order of the documents: `docs/first-flash.md`, `do
 
 - `docs/hardware.md`: the tablet's components, what the kernel sees of each and what is missing to use them.
 - `docs/todo.md`: the single list of open items.
+- [Tablet trials](docs/tablet-trials.md) links to the Android, camera, video and desktop trial tables.
 - `docs/image.md`: what the finished system is to carry, how its image is built (`image/`) and its first start on the tablet.
 - `docs/survey-2026-12-27.md`: hardware and bootloader state before and after unlocking.
 - `docs/firmware-AYH3.md`: how the stock firmware is laid out and where the probe hooks in.

@@ -1,0 +1,2 @@
+legacy	/dev/video6	s5p-mfc-dec
+stateful	/dev/video5	s5p-mfc-dec-stateful

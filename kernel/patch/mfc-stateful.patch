@@ -1,0 +1,1249 @@
+media: mfc: expose the stateful decoder through a separate node
+
+Leave the default node on its original V4L2 operations.
+Require confirmed queue stops for stateful reuse
+and allow old CAPTURE destinations to be recycled through drain.
+Publish source changes when the new geometry is ready.
+Accept a drain before replacing stopped CAPTURE only through native LAST.
+Keep V4L2 polling errors outside CAPTURE header negotiation.
+
+Apply after mfc-standard-clients.patch.
+
+--- a/exynos/soc-series/s-android15/drivers/mfc/base/mfc_common.h
++++ b/exynos/soc-series/s-android15/drivers/mfc/base/mfc_common.h
+@@ -34,4 +34,5 @@
+
+ /* MFC video node */
++#define EXYNOS_VIDEONODE_MFC_STATEFUL          5
+ #define EXYNOS_VIDEONODE_MFC_DEC               6
+ #define EXYNOS_VIDEONODE_MFC_ENC               7
+--- a/exynos/soc-series/s-android15/drivers/mfc/base/mfc_data_struct.h
++++ b/exynos/soc-series/s-android15/drivers/mfc/base/mfc_data_struct.h
+@@ -166,4 +166,5 @@
+ 	MFCNODE_ENCODER_OTF = 4,
+ 	MFCNODE_ENCODER_OTF_DRM = 5,
++	MFCNODE_DECODER_STATEFUL = 6,
+ };
+
+@@ -1549,4 +1550,6 @@
+ 	struct v4l2_device	v4l2_dev;
+ 	struct video_device	*vfd_dec;
++	struct video_device	*vfd_dec_stateful;
++	struct v4l2_ioctl_ops stateful_ioctl_ops;
+ 	struct video_device	*vfd_enc;
+ 	struct video_device	*vfd_dec_drm;
+@@ -2519,6 +2522,24 @@
+ };
+
++enum mfc_capture_change {
++	MFC_CAPTURE_CURRENT,
++	MFC_CAPTURE_DRAINING,
++	MFC_CAPTURE_WAIT_HEADER,
++	MFC_CAPTURE_NEEDS_FORMAT,
++	MFC_CAPTURE_UNSUPPORTED,
++};
++
+ struct mfc_dec {
+ 	int total_dpb_count;
++	bool standard_nv12;
++	bool capture_format_seen;
++	bool source_change_subscribed;
++	bool source_pending;
++	bool source_announced;
++	u32 stop_queue;
++	int stop_result;
++	int stop_error;
++	enum mfc_capture_change capture_change;
++	unsigned int capture_nv12_payload;
+
+ 	unsigned int src_buf_size;
+@@ -2686,4 +2707,5 @@
+  */
+ struct mfc_ctx {
++	bool stateful_decoder;
+ 	struct mfc_dev *dev;
+ 	struct mfc_dec *dec_priv;
+--- a/exynos/soc-series/s-android15/drivers/mfc/base/mfc_utils.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/base/mfc_utils.c
+@@ -14,4 +14,5 @@
+
+ #include "mfc_utils.h"
++#include "../mfc_dec_v4l2.h"
+ #include "mfc_mem.h"
+ #include "mfc_queue.h"
+@@ -470,4 +471,11 @@
+ 	/* non-contiguous single fd format without extra */
+ 	case V4L2_PIX_FMT_NV12N:
++		if (mfc_dec_is_stateful(ctx) && ctx->dec_priv->standard_nv12) {
++			unsigned int rows = mfc_dec_nv12_rows(ctx, raw->stride[0]);
++
++			raw->plane_size[0] = raw->stride[0] * rows;
++			raw->plane_size[1] = raw->stride[1] * rows / 2;
++			break;
++		}
+ 		raw->plane_size[0] = raw->stride[0] * ALIGN(ctx->img_height, 16);
+ 		raw->plane_size[1] = raw->stride[1] * ALIGN(ctx->img_height, 16) / 2;
+--- a/exynos/soc-series/s-android15/drivers/mfc/base/mfc_utils.h
++++ b/exynos/soc-series/s-android15/drivers/mfc/base/mfc_utils.h
+@@ -204,4 +204,7 @@
+ 		node_type = MFCNODE_ENCODER_OTF_DRM;
+ 		break;
++	case MFCNODE_DECODER_STATEFUL:
++		node_type = MFCNODE_DECODER_STATEFUL;
++		break;
+ 	default:
+ 		node_type = MFCNODE_INVALID;
+@@ -214,5 +217,6 @@
+ static inline int mfc_is_decoder_node(enum mfc_node_type node)
+ {
+-	if (node == MFCNODE_DECODER || node == MFCNODE_DECODER_DRM)
++	if (node == MFCNODE_DECODER || node == MFCNODE_DECODER_DRM ||
++	    node == MFCNODE_DECODER_STATEFUL)
+ 		return 1;
+
+@@ -334,4 +338,20 @@
+ unsigned int mfc_get_uncomp_format(struct mfc_ctx *ctx, u32 org_fmt);
+ void mfc_set_linear_stride_size(struct mfc_ctx *ctx, struct mfc_raw_info *raw, struct mfc_fmt *fmt);
++static inline unsigned int mfc_dec_nv12_rows(struct mfc_ctx *ctx, unsigned int stride)
++{
++	unsigned int rows = ALIGN(ctx->img_height, 16);
++
++	if (stride) {
++		/* Also contain the coded size initially advertised through NV12M. */
++		unsigned int legacy_stride = ALIGN(ctx->img_width, ctx->dev->pdata->stride_align);
++
++		if (legacy_stride)
++			rows += ALIGN(DIV_ROUND_UP(2 * MFC_LINEAR_BUF_SIZE, legacy_stride), 2);
++		rows = max_t(unsigned int, rows, DIV_ROUND_UP(ctx->min_dpb_size[0], stride));
++		rows = max_t(unsigned int, rows, 2 * DIV_ROUND_UP(ctx->min_dpb_size[1], stride));
++	}
++	return ALIGN(rows, 16);
++}
++
+ void mfc_dec_calc_dpb_size(struct mfc_ctx *ctx, struct mfc_raw_info *raw, struct mfc_fmt *fmt);
+ void mfc_enc_calc_src_size(struct mfc_ctx *ctx);
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc.c
+@@ -458,4 +458,8 @@
+
+ 	switch (node) {
++	case MFCNODE_DECODER_STATEFUL:
++		vdev = video_devdata(file);
++		ctx->stateful_decoder = true;
++		break;
+ 	case MFCNODE_DECODER:
+ 		vdev = dev->vfd_dec;
+@@ -814,4 +818,44 @@
+ }
+
++static int mfc_open_stateful(struct file *file)
++{
++	if (video_devdata(file)->num != EXYNOS_VIDEONODE_MFC_STATEFUL)
++		return -ENODEV;
++	/* This interface supports nonblocking event and buffer retrieval. */
++	if (!(file->f_flags & O_NONBLOCK))
++		return -EOPNOTSUPP;
++	return mfc_open(file);
++}
++
++static long mfc_ioctl_stateful(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	if (_IOC_TYPE(cmd) == _IOC_TYPE(VIDIOC_DQEVENT) &&
++	    _IOC_NR(cmd) == _IOC_NR(VIDIOC_DQEVENT))
++		return mfc_dec_dequeue_event(file, cmd, arg);
++	return video_ioctl2(file, cmd, arg);
++}
++
++static __poll_t mfc_poll_stateful(struct file *file, poll_table *wait)
++{
++	struct mfc_ctx *ctx = fh_to_mfc_ctx(file->private_data);
++	__poll_t ret = mfc_poll(file, wait);
++	enum mfc_capture_change change = READ_ONCE(ctx->dec_priv->capture_change);
++
++	if (!(poll_requested_events(wait) & POLLPRI))
++		return ret;
++	/* vb2 reports ERR when CAPTURE is off during header negotiation.
++	 * An active queue with every destination held simply has no frame ready.
++	 */
++	if (ctx->vq_src.error || ctx->vq_dst.error)
++		return ret | EPOLLERR;
++	if ((ret & EPOLLERR) && (poll_requested_events(wait) & (POLLIN | POLLRDNORM)) &&
++	    ctx->vq_src.streaming && !ctx->vq_dst.streaming &&
++	    !mfc_rm_query_state(ctx, EQUAL, MFCINST_ERROR) &&
++	    (change == MFC_CAPTURE_WAIT_HEADER || change == MFC_CAPTURE_NEEDS_FORMAT ||
++	     (change == MFC_CAPTURE_CURRENT && !READ_ONCE(ctx->dec_priv->capture_format_seen))))
++		ret &= ~EPOLLERR;
++	return ret | mfc_dec_poll_event(ctx, file, wait);
++}
++
+ /* v4l2 ops */
+ static const struct v4l2_file_operations mfc_fops = {
+@@ -822,4 +866,13 @@
+ 	.mmap = mfc_mmap,
+ 	.unlocked_ioctl = video_ioctl2,
++};
++
++static const struct v4l2_file_operations mfc_stateful_fops = {
++	.owner = THIS_MODULE,
++	.open = mfc_open_stateful,
++	.release = mfc_release,
++	.poll = mfc_poll_stateful,
++	.mmap = mfc_mmap,
++	.unlocked_ioctl = mfc_ioctl_stateful,
+ };
+
+@@ -1166,5 +1219,9 @@
+ 	vfd->release = video_device_release;
+
+-	if (IS_DEC_NODE(node_num))
++	if (node_num == EXYNOS_VIDEONODE_MFC_STATEFUL) {
++		vfd->fops = &mfc_stateful_fops;
++		vfd->ioctl_ops = &dev->stateful_ioctl_ops;
++		video_set_drvdata(vfd, dev);
++	} else if (IS_DEC_NODE(node_num))
+ 		vfd->ioctl_ops = mfc_get_dec_v4l2_ioctl_ops();
+ 	else if(IS_ENC_NODE(node_num))
+@@ -1384,4 +1441,15 @@
+ 	__platform_driver_register(&mfc_plugin_driver, THIS_MODULE);
+ 	of_platform_populate(np, NULL, NULL, device);
++
++	/* Register last: keep all of the existing V4L2 instance indices. */
++	mfc_init_stateful_ioctl_ops(&dev->stateful_ioctl_ops);
++	dev->vfd_dec_stateful = __mfc_video_device_register(dev, "s5p-mfc-dec-stateful",
++			EXYNOS_VIDEONODE_MFC_STATEFUL);
++	if (dev->vfd_dec_stateful &&
++	    dev->vfd_dec_stateful->num != EXYNOS_VIDEONODE_MFC_STATEFUL) {
++		dev_info(device, "video5 is occupied, stateful decoder left disabled\n");
++		video_unregister_device(dev->vfd_dec_stateful);
++		dev->vfd_dec_stateful = NULL;
++	}
+
+ 	dev_info(&pdev->dev, "%s is completed\n", __func__);
+@@ -1423,4 +1491,6 @@
+ 	mfc_dev_info("++MFC remove\n");
+
++	if (dev->vfd_dec_stateful)
++		video_unregister_device(dev->vfd_dec_stateful);
+ 	platform_driver_unregister(&mfc_plugin_driver);
+ 	platform_driver_unregister(&mfc_core_driver);
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_isr.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_isr.c
+@@ -12,4 +12,5 @@
+
+ #include "mfc_core_isr.h"
++#include "mfc_dec_v4l2.h"
+
+ #include "mfc_core_hwlock.h"
+@@ -586,4 +587,6 @@
+ 			mfc_core_get_img_size(core, ctx, MFC_GET_RESOL_SIZE);
+ 			mfc_set_mb_flag(dst_mb, MFC_FLAG_DISP_RES_CHANGE);
++			if (mfc_dec_is_stateful(ctx))
++				mfc_dec_note_change(ctx, MFC_CAPTURE_UNSUPPORTED, true);
+ 			mutex_unlock(&ctx->drc_wait_mutex);
+ 		}
+@@ -1262,4 +1265,6 @@
+ 			ctx->wait_state = WAIT_G_FMT | WAIT_STOP;
+ 		}
++		if (mfc_dec_is_stateful(ctx))
++			mfc_dec_note_change(ctx, MFC_CAPTURE_DRAINING, false);
+ 		mfc_debug(2, "[DRC] Decoding waiting! : %d\n", ctx->wait_state);
+ 		mutex_unlock(&ctx->drc_wait_mutex);
+@@ -1278,6 +1283,13 @@
+ 		mfc_core_get_img_size(core, ctx, MFC_GET_RESOL_DPB_SIZE);
+ 		dec->inter_res_change = 1;
++		if (mfc_dec_is_stateful(ctx))
++			mfc_dec_note_change(ctx, MFC_CAPTURE_WAIT_HEADER, false);
+ 		mutex_unlock(&ctx->drc_wait_mutex);
+ 		__mfc_handle_frame_all_extracted(core, ctx);
++		if (mfc_dec_is_stateful(ctx)) {
++			mutex_lock(&ctx->drc_wait_mutex);
++			mfc_dec_note_change(ctx, MFC_CAPTURE_NEEDS_FORMAT, true);
++			mutex_unlock(&ctx->drc_wait_mutex);
++		}
+ 		return;
+ 	}
+@@ -1298,4 +1310,6 @@
+ 		ctx->capture_state = QUEUE_FREE;
+ 		ctx->wait_state = WAIT_STOP;
++		if (mfc_dec_is_stateful(ctx))
++			mfc_dec_note_change(ctx, MFC_CAPTURE_UNSUPPORTED, true);
+ 		mutex_unlock(&ctx->drc_wait_mutex);
+ 		__mfc_handle_frame_all_extracted(core, ctx);
+@@ -1307,4 +1321,9 @@
+ 		if (core_ctx->state == MFCINST_RES_CHANGE_FLUSH) {
+ 			mfc_debug(2, "[DRC] Last frame received after resolution change\n");
++			if (mfc_dec_is_stateful(ctx)) {
++				mutex_lock(&ctx->drc_wait_mutex);
++				mfc_dec_note_change(ctx, MFC_CAPTURE_WAIT_HEADER, false);
++				mutex_unlock(&ctx->drc_wait_mutex);
++			}
+ 			__mfc_handle_frame_all_extracted(core, ctx);
+
+@@ -1987,4 +2006,5 @@
+ 	int i, is_interlace, profile;
+ 	unsigned int strm_size, consumed;
++	bool header = mfc_dec_is_stateful(ctx) && core_ctx->state != MFCINST_SPECIAL_PARSING;
+
+ 	if (ctx->src_fmt->fourcc != V4L2_PIX_FMT_FIMV1) {
+@@ -2150,4 +2170,10 @@
+
+ 	mfc_change_state(core_ctx, MFCINST_HEAD_PARSED);
++
++	if (mfc_dec_is_stateful(ctx) && header && ctx->img_width && ctx->img_height) {
++		mutex_lock(&ctx->drc_wait_mutex);
++		mfc_dec_note_header(ctx);
++		mutex_unlock(&ctx->drc_wait_mutex);
++	}
+
+ 	if (dev->debugfs.regression_option)
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_nal_q.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_nal_q.c
+@@ -12,4 +12,5 @@
+
+ #include "mfc_rm.h"
++#include "mfc_dec_v4l2.h"
+
+ #include "mfc_core_nal_q.h"
+@@ -2523,4 +2524,6 @@
+ 			__mfc_core_nal_q_get_img_size(core, ctx, pOutStr, MFC_GET_RESOL_SIZE);
+ 			mfc_set_mb_flag(dst_mb, MFC_FLAG_DISP_RES_CHANGE);
++			if (mfc_dec_is_stateful(ctx))
++				mfc_dec_note_change(ctx, MFC_CAPTURE_UNSUPPORTED, true);
+ 			mutex_unlock(&ctx->drc_wait_mutex);
+ 		}
+@@ -3005,4 +3008,6 @@
+ 		ctx->handle_drc_multi_mode = 0;
+ 		ctx->wait_state = WAIT_G_FMT | WAIT_STOP;
++		if (mfc_dec_is_stateful(ctx))
++			mfc_dec_note_change(ctx, MFC_CAPTURE_DRAINING, false);
+ 		core->nal_q_stop_cause |= (1 << NALQ_EXCEPTION_DRC);
+ 		core->nal_q_handle->nal_q_exception = 1;
+@@ -3034,4 +3039,6 @@
+ 		core->nal_q_stop_cause |= (1 << NALQ_EXCEPTION_INTER_DRC);
+ 		core->nal_q_handle->nal_q_exception = 2;
++		if (mfc_dec_is_stateful(ctx))
++			mfc_dec_note_change(ctx, MFC_CAPTURE_NEEDS_FORMAT, true);
+ 		mutex_unlock(&ctx->drc_wait_mutex);
+ 		goto leave_handle_frame;
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.c
+@@ -14,4 +14,5 @@
+
+ #include "mfc_core_ops.h"
++#include "mfc_dec_v4l2.h"
+
+ #include "mfc_core_hwlock.h"
+@@ -842,5 +843,25 @@
+ 		mfc_debug(2, "set WAIT_G_FMT only for inform to user that needs g_fmt\n");
+ 	}
++	if (mfc_dec_is_stateful(ctx))
++		mfc_dec_note_change(ctx, MFC_CAPTURE_WAIT_HEADER, false);
+ 	mutex_unlock(&ctx->drc_wait_mutex);
++}
++
++static bool mfc_dec_confirming_stop(struct mfc_ctx *ctx, u32 type)
++{
++	return mfc_dec_is_stateful(ctx) && ctx->dec_priv->stop_queue == type &&
++		IS_SINGLE_MODE(ctx) && ctx->op_core_num[MFC_CORE_SUB] == MFC_CORE_INVALID;
++}
++
++static void mfc_dec_complete_stop(struct mfc_core_ctx *core_ctx, struct vb2_queue *queue,
++		struct mfc_buf_queue *nal_queue, int error)
++{
++	struct mfc_ctx *ctx = core_ctx->ctx;
++	struct mfc_core *core = core_ctx->core;
++
++	if (!core->shutdown && core->state != MFCCORE_ERROR &&
++	    core_ctx->state != MFCINST_ERROR && !atomic_read(&queue->owned_by_drv_count) &&
++	    mfc_is_queue_count_same(&ctx->buf_queue_lock, nal_queue, 0))
++		ctx->dec_priv->stop_result = error;
+ }
+
+@@ -851,4 +872,5 @@
+ 	int index = 0, i, ret;
+ 	int prev_state;
++	int stop_error = 0;
+
+ 	if ((core->state == MFCCORE_ERROR) || (core_ctx->state == MFCINST_ERROR))
+@@ -932,4 +954,6 @@
+ 		if (mfc_wait_for_done_core_ctx(core_ctx, MFC_REG_R2H_CMD_DPB_FLUSH_RET)) {
+ 			mfc_err("time out during DPB flush\n");
++			if (mfc_dec_confirming_stop(ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE))
++				stop_error = -ETIMEDOUT;
+ 			core->logging_data->cause |= (1 << MFC_CAUSE_FAIL_DPB_FLUSH);
+ 			call_dop(core, dump_and_stop_always, core);
+@@ -938,4 +962,7 @@
+ 		mfc_change_state(core_ctx, prev_state);
+ 	}
++
++	if (mfc_dec_confirming_stop(ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE))
++		mfc_dec_complete_stop(core_ctx, &ctx->vq_dst, &ctx->dst_buf_nal_queue, stop_error);
+
+ 	mfc_debug(2, "decoder destination stop sequence done\n");
+@@ -963,4 +990,6 @@
+ 	int index = 0, csd, condition = 0, ret = 0;
+ 	enum mfc_inst_state prev_state = MFCINST_FREE;
++	bool confirm = mfc_dec_confirming_stop(ctx, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
++	int stop_error = 0;
+
+ 	if ((core->state == MFCCORE_ERROR) || (core_ctx->state == MFCINST_ERROR))
+@@ -971,4 +1000,6 @@
+ 		mfc_err("Failed to get hwlock\n");
+ 		MFC_TRACE_CTX_LT("[ERR][Release] failed to get hwlock (shutdown: %d)\n", core->shutdown);
++		if (confirm)
++			dec->stop_result = ret;
+ 		if (core->shutdown)
+ 			goto cleanup;
+@@ -1006,4 +1037,7 @@
+
+ 			if (condition) {
++				/* No reusable stop acknowledgement after special parsing. */
++				if (confirm)
++					stop_error = -EIO;
+ 				core->sched->set_work(core, core_ctx);
+
+@@ -1066,4 +1100,7 @@
+ 	if (core_ctx->state == MFCINST_FINISHING)
+ 		mfc_change_state(core_ctx, MFCINST_RUNNING);
++
++	if (confirm)
++		mfc_dec_complete_stop(core_ctx, &ctx->vq_src, &ctx->src_buf_nal_queue, stop_error);
+
+ 	mfc_debug(2, "decoder source stop sequence done\n");
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_v4l2.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_v4l2.c
+@@ -13,4 +13,5 @@
+ #include <linux/vmalloc.h>
+ #include <kunit/visibility.h>
++#include <media/v4l2-event.h>
+
+ #include "mfc_dec_v4l2.h"
+@@ -173,4 +174,20 @@
+
+ 	return __mfc_dec_enum_fmt(dev, f, MFC_FMT_FRAME);
++}
++
++static int mfc_dec_enum_fmt_stateful(struct file *file, void *priv,
++		struct v4l2_fmtdesc *f)
++{
++	struct v4l2_fmtdesc previous = *f;
++	int ret = mfc_dec_enum_fmt_vid_cap_mplane(file, priv, f);
++
++	if (ret != -EINVAL || !previous.index)
++		return ret;
++	previous.index--;
++	if (mfc_dec_enum_fmt_vid_cap_mplane(file, priv, &previous))
++		return ret;
++	strscpy(f->description, "NV12", sizeof(f->description));
++	f->pixelformat = V4L2_PIX_FMT_NV12;
++	return 0;
+ }
+
+@@ -618,4 +635,7 @@
+ 	/* Set pixelformat to the format in which MFC outputs the decoded frame */
+ 	pix_fmt_mp->pixelformat = ctx->dst_fmt->fourcc;
++	if (mfc_dec_is_stateful(ctx) && dec->standard_nv12 &&
++	    pix_fmt_mp->pixelformat == V4L2_PIX_FMT_NV12N)
++		pix_fmt_mp->pixelformat = V4L2_PIX_FMT_NV12;
+ 	for (i = 0; i < ctx->dst_fmt->mem_planes; i++) {
+ 		pix_fmt_mp->plane_fmt[i].bytesperline = raw->stride[i];
+@@ -629,4 +649,63 @@
+ }
+
++static int mfc_dec_terminal_error(struct mfc_ctx *ctx)
++{
++	struct mfc_dec *dec = ctx->dec_priv;
++	return READ_ONCE(dec->stop_error);
++}
++
++/* Hold drc_wait_mutex while deciding whether the allocation can be used. */
++static int mfc_dec_capture_status(struct mfc_ctx *ctx, bool get_format)
++{
++	struct mfc_dec *dec = ctx->dec_priv;
++	int ret = mfc_dec_terminal_error(ctx);
++
++	if (ret)
++		return ret;
++	if (dec->disp_drc.disp_res_change)
++		return ctx->vq_dst.num_buffers ? -EBUSY : -EOPNOTSUPP;
++	if (dec->capture_change == MFC_CAPTURE_CURRENT)
++		return 0;
++	if (ctx->vq_dst.num_buffers)
++		return -EBUSY;
++	if (dec->capture_change == MFC_CAPTURE_UNSUPPORTED)
++		return -EOPNOTSUPP;
++	return get_format && dec->capture_change == MFC_CAPTURE_NEEDS_FORMAT ? 0 : -EAGAIN;
++}
++
++int mfc_dec_capture_recycle_locked(struct mfc_ctx *ctx)
++{
++	struct mfc_dec *dec = ctx->dec_priv;
++
++	lockdep_assert_held(&ctx->drc_wait_mutex);
++	/* Feed the old geometry until drain completes or has to be cancelled. */
++	if (dec->capture_change == MFC_CAPTURE_DRAINING &&
++	    !dec->disp_drc.disp_res_change && vb2_is_streaming(&ctx->vq_dst))
++		return 0;
++	return mfc_dec_capture_status(ctx, false);
++}
++
++static int mfc_dec_capture_check(struct mfc_ctx *ctx, bool recycle)
++{
++	int ret;
++
++	if (!mfc_dec_is_stateful(ctx))
++		return 0;
++	mutex_lock(&ctx->drc_wait_mutex);
++	ret = recycle ? mfc_dec_capture_recycle_locked(ctx) : mfc_dec_capture_status(ctx, false);
++	mutex_unlock(&ctx->drc_wait_mutex);
++	return ret;
++}
++
++static void mfc_dec_clear_source_event(struct mfc_ctx *ctx)
++{
++	struct v4l2_event event;
++
++	lockdep_assert_held(&ctx->drc_wait_mutex);
++	ctx->dec_priv->source_pending = false;
++	while (!v4l2_event_dequeue(&ctx->fh, &event, true))
++		;
++}
++
+ /* Get format */
+ static int mfc_dec_g_fmt_vid_cap_mplane(struct file *file, void *priv,
+@@ -638,4 +717,5 @@
+ 	struct mfc_core_ctx *core_ctx;
+ 	struct mfc_dec *dec = ctx->dec_priv;
++	bool stateful = mfc_dec_is_stateful(ctx);
+ 	int ret;
+
+@@ -644,4 +724,6 @@
+ 	/* During g_fmt, context information is need to for only main core */
+ 	core = mfc_get_main_core_lock(dev, ctx);
++	if (stateful && !core)
++		return -EINVAL;
+ 	core_ctx = core->core_ctx[ctx->num];
+
+@@ -652,4 +734,11 @@
+
+ 	mutex_lock(&ctx->drc_wait_mutex);
++	if (stateful) {
++		ret = mfc_dec_capture_status(ctx, true);
++		if (ret && !(ret == -EAGAIN && dec->capture_change == MFC_CAPTURE_WAIT_HEADER)) {
++			mutex_unlock(&ctx->drc_wait_mutex);
++			return ret;
++		}
++	}
+ 	if (dec->disp_drc.disp_res_change) {
+ 		__mfc_dec_update_pix_format(ctx, f);
+@@ -709,5 +798,14 @@
+ 		}
+
+-		__mfc_dec_settle_format(ctx);
++		if (stateful) {
++			mutex_lock(&ctx->drc_wait_mutex);
++			ret = mfc_dec_capture_status(ctx, true);
++			if (ret) {
++				mutex_unlock(&ctx->drc_wait_mutex);
++				return ret;
++			}
++		}
++		if (!stateful || !ctx->vq_dst.num_buffers)
++			__mfc_dec_settle_format(ctx);
+
+ 		if (IS_LOW_MEM) {
+@@ -727,4 +825,6 @@
+ 				mfc_info("required memory size is too big (%dx%d, dpb: %d)\n",
+ 						ctx->img_width, ctx->img_height, ctx->dpb_count);
++				if (stateful)
++					mutex_unlock(&ctx->drc_wait_mutex);
+ 				return -EINVAL;
+ 			}
+@@ -732,7 +832,16 @@
+
+ 		__mfc_dec_update_pix_format(ctx, f);
+-	}
+-
+-	mutex_lock(&ctx->drc_wait_mutex);
++		if (stateful) {
++			dec->capture_format_seen = true;
++			mfc_dec_clear_source_event(ctx);
++			if (dec->capture_change == MFC_CAPTURE_NEEDS_FORMAT)
++				dec->capture_change = MFC_CAPTURE_CURRENT;
++		}
++	} else if (stateful) {
++		return -EAGAIN;
++	}
++
++	if (!stateful)
++		mutex_lock(&ctx->drc_wait_mutex);
+ 	if ((ctx->wait_state & WAIT_G_FMT) != 0) {
+ 		ctx->wait_state &= ~(WAIT_G_FMT);
+@@ -781,4 +890,32 @@
+ }
+
++static bool mfc_dec_linear_nv12_supported(struct mfc_ctx *ctx)
++{
++	return !ctx->is_10bit && !ctx->is_422 && !ctx->is_sbwc && !ctx->multi_view_enable;
++}
++
++static int mfc_dec_try_nv12(struct mfc_ctx *ctx, struct mfc_fmt *fmt,
++			    struct v4l2_pix_format_mplane *pix)
++{
++	struct mfc_raw_info raw = {};
++	int ret;
++
++	mutex_lock(&ctx->drc_wait_mutex);
++	ret = mfc_dec_capture_status(ctx, true);
++	if (!ret && !mfc_dec_linear_nv12_supported(ctx))
++		ret = -EINVAL;
++	if (!ret) {
++		mfc_set_linear_stride_size(ctx, &raw, fmt);
++		pix->width = ctx->img_width;
++		pix->height = mfc_dec_nv12_rows(ctx, raw.stride[0]);
++		pix->field = ctx->dec_priv->is_interlaced ? V4L2_FIELD_INTERLACED : V4L2_FIELD_NONE;
++		pix->num_planes = 1;
++		pix->plane_fmt[0].bytesperline = raw.stride[0];
++		pix->plane_fmt[0].sizeimage = raw.stride[0] * pix->height * 3 / 2;
++	}
++	mutex_unlock(&ctx->drc_wait_mutex);
++	return ret;
++}
++
+ /* Try format */
+ static int mfc_dec_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
+@@ -788,6 +925,9 @@
+ 	struct mfc_fmt *fmt;
+ 	struct v4l2_pix_format_mplane *pix_fmt_mp = &f->fmt.pix_mp;
+-
+-	fmt = __mfc_dec_find_format(ctx, pix_fmt_mp->pixelformat);
++	bool nv12 = mfc_dec_is_stateful(ctx) &&
++		f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
++		pix_fmt_mp->pixelformat == V4L2_PIX_FMT_NV12;
++
++	fmt = __mfc_dec_find_format(ctx, nv12 ? V4L2_PIX_FMT_NV12N : pix_fmt_mp->pixelformat);
+ 	if (!fmt) {
+ 		mfc_ctx_err("Unsupported format for %s\n",
+@@ -815,4 +955,6 @@
+ 		if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+ 		    __mfc_dec_frame_size_known(ctx)) {
++			if (nv12)
++				return mfc_dec_try_nv12(ctx, fmt, pix_fmt_mp);
+ 			pix_fmt_mp->width = ctx->img_width;
+ 			pix_fmt_mp->height = mfc_dec_fmt_height(ctx);
+@@ -848,16 +990,37 @@
+ 	struct v4l2_pix_format_mplane *pix_fmt_mp = &f->fmt.pix_mp;
+ 	struct mfc_fmt *fmt = NULL;
++	bool stateful = mfc_dec_is_stateful(ctx);
++	bool nv12 = stateful && pix_fmt_mp->pixelformat == V4L2_PIX_FMT_NV12;
++	int ret = 0;
+
+ 	mfc_ctx_debug_enter();
+
+-	if (ctx->vq_dst.streaming) {
++	if (ctx->vq_dst.streaming || (stateful && ctx->vq_dst.num_buffers)) {
+ 		mfc_ctx_err("queue busy\n");
+ 		return -EBUSY;
+ 	}
+
+-	fmt = __mfc_dec_find_format(ctx, pix_fmt_mp->pixelformat);
++	fmt = __mfc_dec_find_format(ctx,
++			nv12 ? V4L2_PIX_FMT_NV12N : pix_fmt_mp->pixelformat);
+ 	if (!fmt) {
+ 		mfc_ctx_err("Unsupported format for destination\n");
+ 		return -EINVAL;
++	}
++	if (stateful) {
++		mutex_lock(&ctx->drc_wait_mutex);
++		ret = mfc_dec_capture_status(ctx, false);
++		if (ret)
++			goto out_set_format;
++		if (nv12 && __mfc_dec_frame_size_known(ctx) && !mfc_dec_linear_nv12_supported(ctx)) {
++			ret = -EINVAL;
++			goto out_set_format;
++		}
++		if (ctx->dec_priv->inter_res_change && ctx->dst_fmt &&
++		    (ctx->dst_fmt->mem_planes != fmt->mem_planes ||
++		     ctx->dec_priv->standard_nv12 != nv12)) {
++			ret = -EBUSY;
++			goto out_set_format;
++		}
++		ctx->dec_priv->standard_nv12 = nv12;
+ 	}
+ 	ctx->dst_fmt = fmt;
+@@ -882,7 +1045,9 @@
+ 	}
+
++out_set_format:
++	if (stateful)
++		mutex_unlock(&ctx->drc_wait_mutex);
+ 	mfc_ctx_debug_leave();
+-
+-	return 0;
++	return ret;
+ }
+
+@@ -956,4 +1121,40 @@
+
+ /* Reqeust buffers */
++/* An OUTPUT format change can reopen the hardware instance. */
++static int mfc_dec_protocol_s_fmt_out(struct file *file, void *priv,
++				      struct v4l2_format *f)
++{
++	struct mfc_ctx *ctx = fh_to_mfc_ctx(file->private_data);
++	struct mfc_dec *dec = ctx->dec_priv;
++	const struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
++	int ret;
++
++	ret = mfc_dec_terminal_error(ctx);
++	if (ret)
++		return ret;
++	if (vb2_is_streaming(&ctx->vq_src) || vb2_is_streaming(&ctx->vq_dst) ||
++	    ctx->vq_src.num_buffers)
++		return -EBUSY;
++	/* A second Initialize may leave its stopped CAPTURE queue allocated. */
++	if (ctx->vq_dst.num_buffers &&
++	    (dec->inter_res_change || READ_ONCE(dec->dpb_table_used) ||
++	     !ctx->src_fmt || pix->pixelformat != ctx->src_fmt->fourcc ||
++	     max_t(unsigned int, MAX_FRAME_SIZE, pix->plane_fmt[0].sizeimage) != dec->src_buf_size ||
++	     (pix->width && pix->height &&
++	      (pix->width != ctx->img_width || pix->height != ctx->img_height))))
++		return -EBUSY;
++	ret = mfc_dec_s_fmt_vid_out_mplane(file, priv, f);
++	if (!ret) {
++		mutex_lock(&ctx->drc_wait_mutex);
++		dec->capture_format_seen = false;
++		dec->source_announced = false;
++		mfc_dec_clear_source_event(ctx);
++		mfc_dec_note_change(ctx, ctx->vq_dst.num_buffers ?
++				MFC_CAPTURE_WAIT_HEADER : MFC_CAPTURE_CURRENT, false);
++		mutex_unlock(&ctx->drc_wait_mutex);
++	}
++	return ret;
++}
++
+ static int mfc_dec_reqbufs(struct file *file, void *priv,
+ 		struct v4l2_requestbuffers *reqbufs)
+@@ -965,4 +1166,11 @@
+ 	struct mfc_core_ctx *core_ctx;
+ 	int i, ret = 0;
++	bool stateful = mfc_dec_is_stateful(ctx);
++
++	if (stateful) {
++		ret = mfc_dec_terminal_error(ctx);
++		if (ret)
++			return ret;
++	}
+
+ 	mfc_ctx_debug_enter();
+@@ -970,4 +1178,13 @@
+ 	if (reqbufs->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+ 		mfc_ctx_debug(4, "dec src reqbuf(%d)\n", reqbufs->count);
++		if (stateful && !reqbufs->count) {
++			if (ctx->vq_src.streaming || atomic_read(&ctx->vq_src.owned_by_drv_count))
++				return -EBUSY;
++			ret = vb2_reqbufs(&ctx->vq_src, reqbufs);
++			if (!ret)
++				ctx->output_state = QUEUE_FREE;
++			return ret;
++		}
++
+ 		/* Can only request buffers after
+ 		   an instance has been opened.*/
+@@ -992,9 +1209,21 @@
+
+ 			ctx->output_state = QUEUE_BUFS_REQUESTED;
++		} else if (stateful) {
++			return -EINVAL;
+ 		}
+ 	} else if (reqbufs->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+ 		mfc_ctx_debug(4, "dec dst reqbuf(%d)\n", reqbufs->count);
+ 		if (reqbufs->count == 0) {
++			bool allocated = stateful && ctx->vq_dst.num_buffers;
++
++			if (stateful && ctx->vq_dst.streaming)
++				return -EBUSY;
+ 			ret = vb2_reqbufs(&ctx->vq_dst, reqbufs);
++			if (stateful) {
++				if (ret || !allocated)
++					return ret;
++				dec->capture_nv12_payload = 0;
++				dec->capture_format_seen = false;
++			}
+
+ 			if (!dec->inter_res_change) {
+@@ -1015,5 +1244,15 @@
+ 		}
+
+-		if (ctx->capture_state != QUEUE_FREE) {
++		if (stateful) {
++			ret = mfc_dec_capture_check(ctx, false);
++			if (ret)
++				return ret;
++			if (!dec->capture_format_seen)
++				return -EAGAIN;
++			if (!dec->inter_res_change &&
++			    !mfc_rm_query_state(ctx, EQUAL, MFCINST_HEAD_PARSED))
++				return -EPIPE;
++		}
++		if (ctx->capture_state != QUEUE_FREE || (stateful && ctx->vq_dst.num_buffers)) {
+ 			mfc_ctx_err("Bufs have already been requested\n");
+ 			return -EINVAL;
+@@ -1064,4 +1303,6 @@
+ 		}
+
++		if (stateful && dec->standard_nv12 && ctx->dst_fmt->fourcc == V4L2_PIX_FMT_NV12N)
++			dec->capture_nv12_payload = ctx->raw_buf.total_plane_size;
+ 		ctx->capture_state = QUEUE_BUFS_REQUESTED;
+
+@@ -1135,4 +1376,15 @@
+ 	mfc_ctx_debug_enter();
+
++	if (mfc_dec_is_stateful(ctx)) {
++		ret = mfc_dec_terminal_error(ctx);
++		if (ret)
++			return ret;
++		if (buf->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
++			ret = mfc_dec_capture_check(ctx, true);
++			if (ret)
++				return ret;
++		}
++	}
++
+ 	if (mfc_rm_query_state(ctx, EQUAL_OR, MFCINST_ERROR)) {
+ 		mfc_ctx_err("Call on QBUF after unrecoverable error\n");
+@@ -1204,4 +1456,10 @@
+ 	int ncount = 0;
+
++	if (mfc_dec_is_stateful(ctx)) {
++		ret = mfc_dec_terminal_error(ctx);
++		if (ret)
++			return ret;
++	}
++
+ 	mfc_ctx_debug_enter();
+
+@@ -1221,4 +1479,17 @@
+ 	} else {
+ 		ret = vb2_dqbuf(&ctx->vq_dst, buf, file->f_flags & O_NONBLOCK);
++		if (!ret && mfc_dec_is_stateful(ctx)) {
++			enum mfc_capture_change change = READ_ONCE(dec->capture_change);
++			struct v4l2_plane *plane = buf->m.planes;
++
++			if (!(buf->flags & V4L2_BUF_FLAG_LAST) &&
++			    (change == MFC_CAPTURE_UNSUPPORTED ||
++			     (change != MFC_CAPTURE_CURRENT && !plane->bytesused)))
++				buf->flags |= V4L2_BUF_FLAG_ERROR;
++			/* Use the size of the allocation from which this buffer came. */
++			if (dec->capture_nv12_payload && buf->length == 1 && plane->bytesused &&
++			    !(buf->flags & V4L2_BUF_FLAG_ERROR))
++				plane->bytesused = min(plane->length, dec->capture_nv12_payload);
++		}
+ 		mfc_ctx_debug(4, "dec dst buf[%d] DQ\n", buf->index);
+
+@@ -1301,4 +1572,7 @@
+
+ /* Stream on */
++static void mfc_dec_source_pending(struct mfc_ctx *ctx);
++static void mfc_dec_rearm_source(struct mfc_ctx *ctx);
++
+ static int mfc_dec_streamon(struct file *file, void *priv,
+ 			   enum v4l2_buf_type type)
+@@ -1308,8 +1582,21 @@
+
+ 	mfc_ctx_debug_enter();
++
++	if (mfc_dec_is_stateful(ctx)) {
++		ret = mfc_dec_terminal_error(ctx);
++		if (ret)
++			return ret;
++		if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
++			ret = mfc_dec_capture_check(ctx, false);
++			if (ret)
++				return ret;
++		}
++	}
+
+ 	if (type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+ 		mfc_ctx_debug(4, "dec src streamon\n");
+ 		ret = vb2_streamon(&ctx->vq_src, type);
++		if (!ret && mfc_dec_is_stateful(ctx))
++			mfc_dec_rearm_source(ctx);
+ 	} else if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+ 		mfc_ctx_debug(4, "dec dst streamon\n");
+@@ -1355,4 +1642,44 @@
+ 	mfc_ctx_debug_leave();
+
++	return ret;
++}
++
++/* Discard old OUTPUT events without changing the native STREAMOFF path. */
++static int mfc_dec_protocol_streamoff(struct file *file, void *priv,
++				      enum v4l2_buf_type type)
++{
++	struct mfc_ctx *ctx = fh_to_mfc_ctx(file->private_data);
++	struct mfc_dec *dec = ctx->dec_priv;
++	struct vb2_queue *queue;
++	bool needs_ack;
++	int ret = mfc_dec_terminal_error(ctx);
++
++	if (ret)
++		return ret;
++	if (type != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
++	    type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
++		return -EINVAL;
++	queue = type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ? &ctx->vq_src : &ctx->vq_dst;
++	needs_ack = queue->start_streaming_called;
++
++	mutex_lock(&ctx->drc_wait_mutex);
++	dec->stop_queue = type;
++	dec->stop_result = needs_ack ? -EIO : 0;
++	mutex_unlock(&ctx->drc_wait_mutex);
++
++	ret = mfc_dec_streamoff(file, priv, type);
++
++	mutex_lock(&ctx->drc_wait_mutex);
++	if (!ret)
++		ret = dec->stop_result;
++	if (ret && needs_ack) {
++		WRITE_ONCE(dec->stop_error, ret);
++		wake_up_interruptible(&ctx->fh.wait);
++	} else if (!ret && type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
++		dec->source_announced = false;
++		mfc_dec_clear_source_event(ctx);
++	}
++	dec->stop_queue = 0;
++	mutex_unlock(&ctx->drc_wait_mutex);
+ 	return ret;
+ }
+@@ -1770,4 +2097,5 @@
+ 	struct mfc_core_ctx *core_ctx;
+ 	struct mfc_dec *dec = ctx->dec_priv;
++	bool stateful = mfc_dec_is_stateful(ctx);
+
+ 	mfc_ctx_debug_enter();
+@@ -1777,7 +2105,17 @@
+
+ 	core = mfc_get_main_core_lock(dev, ctx);
++	if (stateful && !core)
++		return -EINVAL;
+ 	core_ctx = core->core_ctx[ctx->num];
+
+ 	mutex_lock(&ctx->drc_wait_mutex);
++	if (stateful) {
++		int ret = mfc_dec_capture_status(ctx, false);
++
++		if (ret) {
++			mutex_unlock(&ctx->drc_wait_mutex);
++			return ret;
++		}
++	}
+ 	if (dec->disp_drc.disp_res_change) {
+ 		__mfc_dec_update_disp_res(ctx, s);
+@@ -1863,4 +2201,39 @@
+ }
+
++static int mfc_dec_g_ext_ctrls_stateful(struct file *file, void *priv,
++			struct v4l2_ext_controls *f)
++{
++	struct mfc_ctx *ctx = fh_to_mfc_ctx(file->private_data);
++	struct v4l2_ext_control *ext_ctrl;
++	int i;
++	int ret = 0;
++
++	if (f->which != V4L2_CTRL_CLASS_CODEC && f->which != V4L2_CTRL_WHICH_CUR_VAL)
++		return -EINVAL;
++
++	for (i = 0; i < f->count; i++) {
++		struct v4l2_control ctrl = { .id = f->controls[i].id };
++
++		ext_ctrl = &f->controls[i];
++		if ((f->which == V4L2_CTRL_WHICH_CUR_VAL &&
++		     ctrl.id != V4L2_CID_MIN_BUFFERS_FOR_CAPTURE) ||
++		    ctrl.id == V4L2_CID_CACHEABLE || ctrl.id == V4L2_CID_MPEG_MFC51_VIDEO_PACKED_PB)
++			ret = -EINVAL;
++		else
++			ret = __mfc_dec_get_ctrl_val(ctx, &ctrl);
++		if (ret == 0) {
++			ext_ctrl->value = ctrl.value;
++		} else {
++			f->error_idx = i;
++			break;
++		}
++
++		mfc_ctx_debug(5, "[CTRLS][%d] id: %#x, value: %d\n",
++				i, ext_ctrl->id, ext_ctrl->value);
++	}
++
++	return ret;
++}
++
+ /* Initialize for default format */
+ void mfc_dec_set_default_format(struct mfc_ctx *ctx)
+@@ -1888,8 +2261,7 @@
+
+ /*
+- * The decoder commands of the V4L2 stateful decoder interface. Stop is the
+- * end of the stream. Start, which would resume after a stop, has nothing to
+- * do while the decoder runs and cannot be done after: the queues have to be
+- * restarted, as after a seek.
++ * STOP uses the existing drain. For the standard CAPTURE protocol START
++ * acknowledges a dequeued LAST at fixed format. The existing firmware
++ * completion remains responsible for resuming hardware decoding.
+  */
+ static int mfc_dec_try_decoder_cmd(struct file *file, void *priv,
+@@ -1928,4 +2300,177 @@
+
+ 	return mfc_rm_instance_dec_drain(ctx->dev, ctx);
++}
++
++static int mfc_dec_decoder_cmd_stateful(struct file *file, void *priv,
++			       struct v4l2_decoder_cmd *cmd)
++{
++	struct mfc_ctx *ctx = fh_to_mfc_ctx(file->private_data);
++	enum mfc_capture_change change;
++	int ret;
++
++	ret = mfc_dec_try_decoder_cmd(file, priv, cmd);
++	if (ret)
++		return ret;
++
++	if (cmd->cmd == V4L2_DEC_CMD_START) {
++		bool restart = ctx->vq_dst.last_buffer_dequeued;
++
++		ret = mfc_dec_capture_check(ctx, false);
++		if (ret)
++			return ret;
++		/* The IRQ can publish LAST just before returning to RUNNING. */
++		if (!(restart && mfc_rm_query_state(ctx, EQUAL, MFCINST_FINISHING)) &&
++		    !mfc_rm_query_state(ctx, EQUAL, MFCINST_RUNNING))
++			return -EBUSY;
++		if (restart)
++			vb2_clear_last_buffer_dequeued(&ctx->vq_dst);
++		return 0;
++	}
++
++	ret = mfc_dec_terminal_error(ctx);
++	if (ret)
++		return ret;
++	change = READ_ONCE(ctx->dec_priv->capture_change);
++	if (!ctx->vq_src.streaming || !ctx->vq_dst.streaming) {
++		/* A short stream after S_FMT OUTPUT can reach EOS before userspace
++		 * replaces the stopped CAPTURE allocation. The native drain accepts
++		 * this only with a source to mark for LAST on the new CAPTURE queue.
++		 */
++		if (!ctx->vq_src.streaming || !ctx->vq_dst.num_buffers ||
++		    READ_ONCE(ctx->dec_priv->inter_res_change) ||
++		    (change != MFC_CAPTURE_WAIT_HEADER && change != MFC_CAPTURE_NEEDS_FORMAT))
++			return ctx->vq_dst.num_buffers || change != MFC_CAPTURE_CURRENT ? -EPIPE : 0;
++	}
++
++	return mfc_rm_instance_dec_drain(ctx->dev, ctx);
++}
++
++static void mfc_dec_source_pending(struct mfc_ctx *ctx)
++{
++	struct mfc_dec *dec = ctx->dec_priv;
++
++	if (dec->stop_queue != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
++		dec->source_pending = true;
++		wake_up_interruptible(&ctx->fh.wait);
++	}
++}
++
++void mfc_dec_note_change(struct mfc_ctx *ctx, enum mfc_capture_change change, bool notify)
++{
++	struct mfc_dec *dec = ctx->dec_priv;
++
++	lockdep_assert_held(&ctx->drc_wait_mutex);
++	if (dec->capture_change == MFC_CAPTURE_UNSUPPORTED)
++		return;
++	WRITE_ONCE(dec->capture_change, change);
++	if (notify)
++		mfc_dec_source_pending(ctx);
++}
++
++void mfc_dec_note_header(struct mfc_ctx *ctx)
++{
++	struct mfc_dec *dec = ctx->dec_priv;
++
++	lockdep_assert_held(&ctx->drc_wait_mutex);
++	if (dec->capture_change == MFC_CAPTURE_WAIT_HEADER)
++		mfc_dec_note_change(ctx, MFC_CAPTURE_NEEDS_FORMAT, true);
++	else if (dec->stop_queue != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE && !dec->source_announced &&
++		 !dec->capture_format_seen && dec->capture_change == MFC_CAPTURE_CURRENT) {
++		dec->source_announced = true;
++		mfc_dec_source_pending(ctx);
++	}
++}
++
++/* Called only on subscription or OUTPUT start, under the file's ioctl lock. */
++static void mfc_dec_rearm_source(struct mfc_ctx *ctx)
++{
++	struct mfc_dec *dec = ctx->dec_priv;
++	bool parsed = __mfc_dec_frame_size_known(ctx);
++
++	mutex_lock(&ctx->drc_wait_mutex);
++	if (dec->capture_change == MFC_CAPTURE_NEEDS_FORMAT ||
++	    dec->capture_change == MFC_CAPTURE_UNSUPPORTED)
++		mfc_dec_source_pending(ctx);
++	else if (parsed && dec->capture_change == MFC_CAPTURE_CURRENT)
++		mfc_dec_note_header(ctx);
++	mutex_unlock(&ctx->drc_wait_mutex);
++}
++
++__poll_t mfc_dec_poll_event(struct mfc_ctx *ctx, struct file *file, poll_table *wait)
++{
++	struct mfc_dec *dec = ctx->dec_priv;
++	const struct v4l2_event event = {
++		.type = V4L2_EVENT_SOURCE_CHANGE,
++		.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION,
++	};
++
++	poll_wait(file, &ctx->fh.wait, wait);
++	mutex_lock(&ctx->drc_wait_mutex);
++	if (mfc_dec_terminal_error(ctx)) {
++		mutex_unlock(&ctx->drc_wait_mutex);
++		return EPOLLERR;
++	}
++	if (dec->source_change_subscribed && dec->stop_queue != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE && dec->source_pending) {
++		dec->source_pending = false;
++		v4l2_event_queue_fh(&ctx->fh, &event);
++	}
++	mutex_unlock(&ctx->drc_wait_mutex);
++
++	return READ_ONCE(ctx->fh.navailable) ? EPOLLPRI : 0;
++}
++
++long mfc_dec_dequeue_event(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct mfc_ctx *ctx = fh_to_mfc_ctx(file->private_data);
++
++	/* The event may only be published from a process that holds this file. */
++	if (!(file->f_flags & O_NONBLOCK))
++		return -EOPNOTSUPP;
++	if (mfc_dec_poll_event(ctx, file, NULL) & EPOLLERR)
++		return mfc_dec_terminal_error(ctx);
++	return video_ioctl2(file, cmd, arg);
++}
++
++static int mfc_dec_subscribe_event(struct v4l2_fh *fh,
++				 const struct v4l2_event_subscription *sub)
++{
++	struct mfc_ctx *ctx = fh_to_mfc_ctx(fh);
++	bool first;
++	int ret;
++
++	if (sub->type != V4L2_EVENT_SOURCE_CHANGE || sub->id)
++		return -EINVAL;
++
++	mutex_lock(&ctx->drc_wait_mutex);
++	ret = v4l2_src_change_event_subscribe(fh, sub);
++	first = !ret && !ctx->dec_priv->source_change_subscribed;
++	if (first)
++		ctx->dec_priv->source_change_subscribed = true;
++	mutex_unlock(&ctx->drc_wait_mutex);
++	if (first) {
++		mfc_dec_rearm_source(ctx);
++		wake_up_interruptible(&fh->wait);
++	}
++	return ret;
++}
++
++static int mfc_dec_unsubscribe_event(struct v4l2_fh *fh,
++				    const struct v4l2_event_subscription *sub)
++{
++	struct mfc_ctx *ctx = fh_to_mfc_ctx(fh);
++	struct mfc_dec *dec = ctx->dec_priv;
++	bool unread;
++	int ret;
++
++	mutex_lock(&ctx->drc_wait_mutex);
++	unread = READ_ONCE(fh->navailable) != 0;
++	ret = v4l2_event_unsubscribe(fh, sub);
++	if (!ret && (sub->type == V4L2_EVENT_ALL ||
++		     (sub->type == V4L2_EVENT_SOURCE_CHANGE && !sub->id))) {
++		WRITE_ONCE(dec->source_change_subscribed, false);
++		dec->source_pending |= unread;
++	}
++	mutex_unlock(&ctx->drc_wait_mutex);
++	return ret;
+ }
+
+@@ -1961,2 +2506,14 @@
+ 	return &mfc_dec_ioctl_ops;
+ }
++
++void mfc_init_stateful_ioctl_ops(struct v4l2_ioctl_ops *ops)
++{
++	*ops = mfc_dec_ioctl_ops;
++	ops->vidioc_enum_fmt_vid_cap = mfc_dec_enum_fmt_stateful;
++	ops->vidioc_s_fmt_vid_out_mplane = mfc_dec_protocol_s_fmt_out;
++	ops->vidioc_streamoff = mfc_dec_protocol_streamoff;
++	ops->vidioc_g_ext_ctrls = mfc_dec_g_ext_ctrls_stateful;
++	ops->vidioc_decoder_cmd = mfc_dec_decoder_cmd_stateful;
++	ops->vidioc_subscribe_event = mfc_dec_subscribe_event;
++	ops->vidioc_unsubscribe_event = mfc_dec_unsubscribe_event;
++}
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_v4l2.h
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_v4l2.h
+@@ -15,6 +15,13 @@
+
+ #include "base/mfc_common.h"
++#include "base/mfc_utils.h"
+
+ const struct v4l2_ioctl_ops *mfc_get_dec_v4l2_ioctl_ops(void);
++void mfc_init_stateful_ioctl_ops(struct v4l2_ioctl_ops *ops);
++
++static inline bool mfc_dec_is_stateful(struct mfc_ctx *ctx)
++{
++	return ctx->stateful_decoder;
++}
+
+ /*
+@@ -51,4 +58,8 @@
+ 	int i;
+
++	if (mfc_dec_is_stateful(ctx) && ctx->dec_priv->standard_nv12 && raw->stride[0] &&
++	    ctx->dst_fmt->fourcc == V4L2_PIX_FMT_NV12N)
++		return raw->plane_size[0] / raw->stride[0];
++
+ 	if (!mfc_dec_fmt_in_rows(ctx))
+ 		return ctx->img_height;
+@@ -79,3 +90,10 @@
+ }
+
++/* The caller holds drc_wait_mutex. Neither helper uses the V4L2 event queue. */
++void mfc_dec_note_change(struct mfc_ctx *ctx, enum mfc_capture_change change, bool notify);
++void mfc_dec_note_header(struct mfc_ctx *ctx);
++int mfc_dec_capture_recycle_locked(struct mfc_ctx *ctx);
++long mfc_dec_dequeue_event(struct file *file, unsigned int cmd, unsigned long arg);
++__poll_t mfc_dec_poll_event(struct mfc_ctx *ctx, struct file *file, poll_table *wait);
++
+ #endif /* __MFC_DEC_V4L2_H */
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_vb2.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_vb2.c
+@@ -411,4 +411,16 @@
+ 				vb->index, buf->src_index, vb->planes[0].m.fd, buf->addr[0][0]);
+ 	} else if (vq->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
++		bool protocol = mfc_dec_is_stateful(ctx);
++
++		if (protocol) {
++			mutex_lock(&ctx->drc_wait_mutex);
++			if (mfc_dec_capture_recycle_locked(ctx)) {
++				mutex_unlock(&ctx->drc_wait_mutex);
++				for (i = 0; i < vb->num_planes; i++)
++					vb2_set_plane_payload(vb, i, 0);
++				vb2_buffer_done(vb, VB2_BUF_STATE_ERROR);
++				return;
++			}
++		}
+ 		for (i = 0; i < ctx->num_fd_frame; i++) {
+ 			// ToDo: if multi_view, vir_addr array_size could be over 3
+@@ -434,4 +446,6 @@
+ 				vb->index, buf->dpb_index, vb->planes[0].m.fd,
+ 				buf->addr[0][0], dec->dynamic_used);
++		if (protocol)
++			mutex_unlock(&ctx->drc_wait_mutex);
+ 	} else {
+ 		mfc_ctx_err("Unsupported buffer type (%d)\n", vq->type);

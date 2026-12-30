@@ -1,0 +1,5 @@
+--password-store=basic
+--use-gl=angle
+--use-angle=gl
+--vmodule=v4l2*=3,video_decoder_pipeline*=3
+--enable-features=AcceleratedVideoDecoder,PreferV4L2VideoAcceleration,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL

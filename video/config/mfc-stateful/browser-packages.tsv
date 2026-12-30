@@ -1,0 +1,7 @@
+gst	gst-launch-1.0	-
+web	epiphany	org.gnome.Epiphany
+firefox	firefox	org.mozilla.firefox
+chromium	chromium	org.chromium.Chromium
+brave	brave-browser	com.brave.Browser
+vivaldi	vivaldi	com.vivaldi.Vivaldi
+ungoogled	ungoogled-chromium	io.github.ungoogled_software.ungoogled_chromium

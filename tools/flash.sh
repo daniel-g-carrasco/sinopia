@@ -9,10 +9,12 @@
 # The log is never overwritten. No other partition is allowed.
 set -eu
 
-KEY=${S10FE_SSH_KEY:-$HOME/.config/s10fe-linux/sonda_ed25519}
+here=$(dirname "$(readlink -f "$0")")
 # shellcheck source=sonda/usb-network.sh
-. "$(dirname "$0")/../sonda/usb-network.sh"
-HOST=root@$USB_ADDRESS
+. "$here/../sonda/usb-network.sh"
+TABLET_DEFAULT_ADDRESS=$USB_ADDRESS
+# shellcheck source=tools/tablet-ssh.sh
+. "$here/tablet-ssh.sh"
 BOX=s10fe-heimdall
 DOWNLOAD_PRODUCT='SAMSUNG USB'
 DOWNLOAD_WAIT_S=90
@@ -37,11 +39,6 @@ android) [ -n "${S10FE_ADB_SERIAL:-}" ] || { echo "S10FE_ADB_SERIAL is not set" 
 esac
 [ -f "$image" ] || { echo "no such image: $image" >&2; exit 2; }
 [ ! -e "$log" ] || { echo "the log already exists: $log" >&2; exit 2; }
-
-probe() {
-    timeout 20 ssh -i "$KEY" -o IdentitiesOnly=yes -o UserKnownHostsFile=/dev/null \
-        -o StrictHostKeyChecking=no -o LogLevel=ERROR -o ConnectTimeout=5 "$HOST" "$@"
-}
 
 android() {
     [ -n "${S10FE_ADB_SERIAL:-}" ] && timeout 20 adb -s "$S10FE_ADB_SERIAL" "$@"
@@ -92,7 +89,7 @@ wait_for() {
 }
 
 if ! download_ready > /dev/null 2>&1; then
-    probe /usr/local/bin/desktop leave download > /dev/null 2>&1 ||
+    tablet_download > /dev/null 2>&1 ||
         android reboot download > /dev/null 2>&1 || true
     wait_for $DOWNLOAD_WAIT_S download_ready ||
         { echo "the tablet did not enter download mode" >&2; exit 1; }
@@ -114,7 +111,7 @@ elif [ "$after" = android ]; then
         { echo "Android does not answer after $ANDROID_WAIT_S seconds" >&2; exit 1; }
     android shell cat /proc/version
 else
-    wait_for $PROBE_WAIT_S probe true ||
+    wait_for $PROBE_WAIT_S tablet_ssh true ||
         { echo "the probe does not answer after $PROBE_WAIT_S seconds" >&2; exit 1; }
-    probe cat /proc/version
+    tablet_ssh cat /proc/version
 fi

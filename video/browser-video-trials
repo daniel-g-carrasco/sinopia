@@ -1,0 +1,327 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run the single-player MFC trials from a delivery copied into /run.
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+bench=$here/web-video-bench
+config=$here/config/mfc-stateful
+players=(firefox ungoogled)
+specimens=(h264-720p hevc-1080p vp9-1080p seek pause)
+scope_firefox=${SINOPIA_FIREFOX_SCOPE:-system}
+scope_chromium=${SINOPIA_CHROMIUM_SCOPE:-system}
+read -r -a skip <<< "${SINOPIA_SKIP:-}"
+
+enabled() {
+    local step
+    [[ -z $selection || $selection == "$1" ]] || return 1
+    for step in "${skip[@]}"; do
+        [[ $step != "$1" ]] || return 1
+    done
+}
+
+list_cases() {
+    local player specimen
+    for player in "${players[@]}"; do
+        for specimen in "${specimens[@]}"; do printf '%s-%s\n' "$player" "$specimen"; done
+    done
+    echo dmabuf-layout
+}
+selection=
+view_player=
+legacy_web=no
+software=no
+study=no
+movie=
+case "${1:-}" in
+    --list) list_cases; exit 0 ;;
+    --case)
+        (( $# == 2 )) || exit 2
+        selection=$2
+        list_cases | grep -Fx "$selection" >/dev/null || exit 2 ;;
+    --legacy-web) (( $# == 1 )) || exit 2; legacy_web=yes ;;
+    --firefox-software) (( $# == 1 )) || exit 2; software=yes ;;
+    --frame-study)
+        (( $# <= 2 )) || exit 2
+        movie=${2:-}
+        [[ -z $movie || $movie == /* ]] || exit 2
+        study=yes ;;
+    --show)
+        (( $# == 4 )) || exit 2
+        view_player=$2
+        view_file=$3
+        view_seconds=$4
+        [[ $view_player == @(firefox|ungoogled) && $view_file == /* &&
+           $view_seconds =~ ^[1-9][0-9]{0,3}$ ]] || exit 2
+        (( view_seconds <= 3480 )) || exit 2 ;;
+    '') ;;
+    *) echo 'Usage: browser-video-trials [--list | --case NAME | --frame-study [FILE] | --show PLAYER FILE SECONDS]' >&2; exit 2 ;;
+esac
+for step in "${skip[@]}"; do
+    if ! list_cases | grep -Fx "$step" >/dev/null; then
+        echo "Unknown SINOPIA_SKIP step: $step" >&2
+        exit 2
+    fi
+done
+if [[ $scope_firefox != @(user|system) || $scope_chromium != @(user|system) ]]; then
+    echo 'Only the user and system Flatpak installations are supported' >&2
+    exit 2
+fi
+[[ $EUID == 0 ]] || { echo 'Run as root to read the kernel journal and unlock the session' >&2; exit 2; }
+# One suite at a time, even if the delivery was copied twice.
+exec 9>/run/sinopia-video-trials.lock
+flock -n 9 || { echo 'Another video trial suite is running' >&2; exit 2; }
+session() { "$bench" --session "$@"; }
+stateful=$(awk '$1 == "stateful" { print $2 }' "$config/decoder-nodes.tsv")
+test -n "$stateful"
+node=${stateful##*/}
+if [[ -n ${TABLET_REPORT_DIR:-} ]]; then
+    logdir=$TABLET_REPORT_DIR
+else
+    logdir=$(mktemp -d /run/sinopia-video-trials.XXXXXXXX)
+fi
+echo "Logs: $logdir" >&2
+
+idle=
+lock=
+libdir=
+# shellcheck disable=SC2329 # EXIT trap
+restore() {
+    local result=$1 bad=0
+    trap - EXIT
+    if [[ -n $libdir ]]; then session rm -rf -- "$libdir" || bad=1; fi
+    if [[ -n $idle ]]; then session gsettings set org.gnome.desktop.session idle-delay "$idle" || bad=1; fi
+    if [[ -n $lock ]]; then session gsettings set org.gnome.desktop.screensaver lock-enabled "$lock" || bad=1; fi
+    if (( bad )); then echo 'Could not restore all trial settings' >&2; exit 2; fi
+    exit "$result"
+}
+trap 'restore "$?"' EXIT
+trap 'exit 130' INT TERM HUP
+
+browser_trials=no
+firefox_trials=no
+for player in "${players[@]}"; do
+    for specimen in "${specimens[@]}"; do
+        if enabled "$player-$specimen"; then
+            browser_trials=yes
+            if [[ $player == firefox ]]; then firefox_trials=yes; fi
+        fi
+    done
+done
+if [[ $study == yes ]]; then
+    browser_trials=yes
+    firefox_trials=yes
+elif [[ $legacy_web == yes || $software == yes ]]; then
+    browser_trials=yes
+    firefox_trials=no
+elif [[ -n $view_player ]]; then
+    browser_trials=yes
+    firefox_trials=no
+    if [[ $view_player == firefox ]]; then firefox_trials=yes; fi
+fi
+if [[ $browser_trials == yes ]]; then
+    seat=$("$bench" --session-id)
+    loginctl unlock-session "$seat"
+    idle=$(session gsettings get org.gnome.desktop.session idle-delay)
+    lock=$(session gsettings get org.gnome.desktop.screensaver lock-enabled)
+    session gsettings set org.gnome.desktop.session idle-delay 0
+    session gsettings set org.gnome.desktop.screensaver lock-enabled false
+    for ((attempt=0; attempt<30; attempt++)); do
+        active=$(session busctl --user call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive)
+        [[ $active != 'b true' ]] && break
+        sleep 0.2
+    done
+    [[ $active == 'b false' ]] || { echo 'GNOME session is still locked' >&2; exit 2; }
+fi
+
+if [[ $firefox_trials == yes ]]; then
+    libdir=$(session sh -ec 'mktemp -d "$XDG_RUNTIME_DIR/sinopia-ffmpeg-61.XXXXXXXX"')
+    session sh -ec 'cp -a -- "$1"/lib*.so.* "$2/"' sh "$here/ffmpeg/61" "$libdir"
+    export SINOPIA_FFMPEG=${libdir##*/}
+fi
+
+kernel_check() {
+    local name=$1 since=$2
+    # Keep the complete time slice for diagnosis, including the lines surrounding a fault.
+    if ! journalctl --sync >/dev/null || ! journalctl -k -b --no-pager --since "$since" -o short-precise > "$logdir/$name.kernel.log"; then
+        return 2
+    fi
+    awk '{
+        line = tolower($0)
+        if ((line ~ /mfc|sysmmu|iommu/ &&
+             line ~ /err(or)?[ :_-]|fail|fault|time[ -]?out|watchdog|meerkat|hang|unrecover|dump.and.stop/) ||
+            line ~ /exynos_mfc.*(call trace|bug:|oops)/) print
+    }' "$logdir/$name.kernel.log" > "$logdir/$name.kernel-errors.log" || return 2
+    [[ ! -s "$logdir/$name.kernel-errors.log" ]]
+}
+
+failed=0
+run_step() {
+    local name=$1 since rc=0 kernel=0
+    shift
+    if ! enabled "$name"; then printf '%s SKIP\n' "$name"; return; fi
+    since=$window_start
+    "$@" > "$logdir/$name.result.log" 2> "$logdir/$name.stderr.log" || rc=$?
+    if (( rc == 3 )); then libdir=; fi # The bench may still be using its libraries.
+    if [[ -n ${TABLET_REPORT_DIR:-} ]]; then
+        local trace
+        for trace in "$logdir/$name.trace/"*/*.log; do
+            # Same report directory. Avoid duplicating large diagnostic traces in /run.
+            if [[ -f $trace ]]; then ln -- "$trace" "$logdir/$name.${trace##*/}"; fi
+        done
+    fi
+    window_start=$(date '+%Y-%m-%d %H:%M:%S.%6N')
+    kernel_check "$name" "$since" || kernel=$?
+    if (( kernel )); then
+        printf '%s STOP kernel=%s\n' "$name" "$([[ $kernel == 1 ]] && echo decoder-error || echo journal-unavailable)"
+        exit 2
+    fi
+    if (( rc == 3 )); then
+        printf '%s STOP cleanup-unconfirmed kernel=clean\n' "$name"
+        exit 3
+    fi
+    if (( rc )); then failed=1; fi
+    printf '%s %s kernel=clean %s\n' "$name" "$([[ $rc == 0 ]] && echo PASS || echo FAIL)" \
+        "$(awk 'NF { print; exit }' "$logdir/$name.result.log")"
+}
+
+# shellcheck disable=SC2329 # passed to run_step
+browser() {
+    local player=$1 specimen=$2 codec=h264 height=720 query='' expected='' window=20
+    local scope=$scope_chromium backend="V4L2StatefulVideoDecoder|v4l2_stateful_video_decoder" result status=0
+    if [[ $player == firefox ]]; then scope=$scope_firefox; backend=h264_v4l2m2m; fi
+    local variant='' file=''
+    case "$specimen" in
+        study)
+            variant=$3
+            window=60
+            if [[ -n ${4:-} ]]; then file=$4; window=120; fi
+            query=study=1 ;;
+        hevc-1080p|vp9-1080p)
+            codec=${specimen%%-*}
+            height=1080
+            if [[ $player == firefox ]]; then backend=${codec}_v4l2m2m; fi ;;
+        seek) query='seek=12,3'; expected='actions=seek-forward,seek-back'; window=16 ;;
+        pause) query='pause=10'; expected='actions=pause,resume'; window=20 ;;
+    esac
+    result=$(SINOPIA_SCOPE=$scope SINOPIA_CODECS=$codec SINOPIA_HEIGHTS=$height \
+        SINOPIA_FRAME_STUDY=$variant SINOPIA_FILM_FILE=$file SINOPIA_QUERY=$query SINOPIA_SECONDS=$window SINOPIA_FILMS="$here/films" \
+        SINOPIA_V4L2=1 SINOPIA_GL=xclipse SINOPIA_DIAG=1 SINOPIA_TRACE_ROOT="$logdir/$name.trace" \
+        SINOPIA_SUMMARY_ONLY=1 "$here/browser-matrix.sh" run "$player") ||
+        status=$?
+    if (( status )); then printf '%s\n' "${result:-bench-exit=$status}"; return "$status"; fi
+    printf '%s\n' "${result:-no matching Flatpak installation}"
+    awk -v device="$node" -v backend="$backend" -v expected="$expected" -v study="$study" '
+        NF {
+            if ($3 !~ /^[0-9]+$/ || $3 < 1 || $6 !~ ("@" device "(,|$)")) exit 1
+            if (tolower($0) !~ tolower(backend)) exit 1
+            if (study == "yes" && ($5 !~ /^[0-9]+$/ || $0 ~ / (hidden|counter-reset|short-window)( |$)/)) exit 1
+            if ($0 ~ /(^| )(error=[0-9]+|no-samples|screen-off|session-locked|exited)( |$)/) exit 1
+            for (i = 7; i <= NF; i++) {
+                if ($i == expected) have_action = 1
+                if ($i ~ ("^mfc-stable=.*@" device "(,|$)")) stable = 1
+            }
+            if (expected != "" && (!have_action || !stable)) exit 1
+            good = 1
+        }
+        END { if (!good) exit 1 }
+    ' <<< "$result"
+}
+
+# shellcheck disable=SC2329 # passed to run_step
+layout() {
+    local status=0
+    session timeout -k 3 30 "$here/mfc-decode-test" "$here/fixtures/320x240.h264" \
+        --stateful --memory mmap --capture nv12 --reference "$here/fixtures/320x240.nv12" \
+        --layout-report "${1}/layout.jsonl" > "$logdir/layout-probe.log" 2>&1 || status=$?
+    if ! session cat "$1/layout.jsonl" > "$logdir/layout.jsonl"; then
+        if ((status == 0)); then status=1; fi
+    fi
+    session rm -rf -- "$1" || return 3
+    if ((status)); then echo "probe exit=$status (layout-probe.log)"; return 1; fi
+    if ! awk '/"phase": "export"/ { export_rows++ } /"phase": "import"/ { import_rows++ }
+             END { exit !(NR == 2 && export_rows == 1 && import_rows == 1) }' "$logdir/layout.jsonl"; then
+        echo 'incomplete layout report (layout-probe.log)'
+        return 1
+    fi
+    echo 'MMAP export and DMABUF reimport matched Y/UV (layout.jsonl)'
+}
+
+# shellcheck disable=SC2329 # passed to run_step
+view() {
+    local scope=$scope_chromium result status=0
+    if [[ $view_player == firefox ]]; then scope=$scope_firefox; fi
+    result=$(SINOPIA_SCOPE=$scope SINOPIA_CODECS=h264 SINOPIA_HEIGHTS=720 \
+        SINOPIA_SECONDS=$view_seconds SINOPIA_FILM_FILE="$view_file" SINOPIA_VIEW=1 \
+        SINOPIA_V4L2=1 SINOPIA_GL=xclipse SINOPIA_DIAG=1 SINOPIA_TRACE_ROOT="$logdir/$name.trace" \
+        SINOPIA_SUMMARY_ONLY=1 "$here/browser-matrix.sh" run "$view_player") || status=$?
+    printf '%s\n' "$result"
+    if (( status )); then return "$status"; fi
+    [[ $result == *"viewing window=${view_seconds}s"* ]]
+}
+
+# shellcheck disable=SC2329 # passed to run_step
+legacy_web_trial() {
+    local output device status=0
+    device=$(awk '$1 == "legacy" { n=split($2,p,"/"); print p[n] }' "$config/decoder-nodes.tsv")
+    output=$(SINOPIA_SCOPE=${SINOPIA_WEB_SCOPE:-rpm} SINOPIA_CODECS=h264 SINOPIA_HEIGHTS=720 \
+        SINOPIA_SECONDS=30 SINOPIA_FILMS="$here/films" SINOPIA_DIAG=1 \
+        SINOPIA_TRACE_ROOT="$logdir/$name.trace" SINOPIA_SUMMARY_ONLY=1 "$here/browser-matrix.sh" run web) || status=$?
+    printf '%s\n' "$output"
+    if (( status )); then return "$status"; fi
+    awk -v node="$device" '$3 ~ /^[0-9]+$/ && $3 > 0 && $6 ~ ("@" node "(,|$)") { found=1 }
+        END { exit !found }' <<< "$output"
+}
+
+# shellcheck disable=SC2329 # passed to run_step
+firefox_software() {
+    local output status=0
+    output=$(SINOPIA_SCOPE=$scope_firefox SINOPIA_CODECS=h264 SINOPIA_HEIGHTS=720 \
+        SINOPIA_SECONDS=20 SINOPIA_FILMS="$here/films" SINOPIA_FFMPEG='' SINOPIA_GL='' \
+        SINOPIA_V4L2=0 SINOPIA_DIAG=1 SINOPIA_TRACE_ROOT="$logdir/$name.trace" \
+        SINOPIA_SUMMARY_ONLY=1 "$here/browser-matrix.sh" run firefox) || status=$?
+    printf '%s\n' "$output"
+    if (( status )); then return "$status"; fi
+    awk '$3 ~ /^[0-9]+$/ && $3 > 0 && $6 == "no" { found=1 } END { exit !found }' <<< "$output"
+}
+
+# Establish access to the boot journal before launching anything that opens MFC.
+window_start=$(date '+%Y-%m-%d %H:%M:%S.%6N')
+journalctl -k -b --no-pager --since "$window_start" -o short-precise >/dev/null
+if [[ $study == yes ]]; then
+    for variant in control light detail queue copy direct; do
+        for player in "${players[@]}"; do
+            if [[ $player != firefox && $variant != control ]]; then continue; fi
+            run_step "$player-$variant" browser "$player" study "$variant"
+            if [[ -n $movie && $variant == @(control|light|detail) ]]; then
+                run_step "$player-film-$variant" browser "$player" study "$variant" "$movie"
+            fi
+        done
+    done
+    exit "$failed"
+fi
+if [[ $legacy_web == yes ]]; then
+    run_step web-h264-720p legacy_web_trial
+    exit "$failed"
+fi
+if [[ $software == yes ]]; then
+    run_step firefox-h264-software firefox_software
+    exit "$failed"
+fi
+if [[ -n $view_player ]]; then
+    run_step show view
+    exit "$failed"
+fi
+for player in "${players[@]}"; do
+    for specimen in "${specimens[@]}"; do
+        if [[ -n $selection && $selection != "$player-$specimen" ]]; then continue; fi
+        run_step "$player-$specimen" browser "$player" "$specimen"
+    done
+done
+if enabled dmabuf-layout; then
+    scratch=$(session sh -ec 'mktemp -d "$XDG_RUNTIME_DIR/sinopia-layout.XXXXXXXX"')
+    run_step dmabuf-layout layout "$scratch"
+elif [[ -z $selection ]]; then
+    echo 'dmabuf-layout SKIP'
+fi
+exit "$failed"

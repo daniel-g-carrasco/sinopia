@@ -1,0 +1,61 @@
+stage: 1
+isolation: 1
+workers-alive: 1
+no-stop: 1
+sequence: 1
+log-common-enoent: 1
+log-sensor-query: 1
+log-rear-missing: 1
+log-front-missing: 1
+log-undefined-model: 1
+log-signal: 1
+log-metadata-entry: 1
+log-metadata-constructor: 0
+no-conflicting-log: 1
+trace-present: 1
+provider-exec: 1
+provider-hal: 1
+missing-nodes: 1
+provider-fault: 1
+dump-after-fault: 1
+hint-no DMA heap or ION: 1
+hint-COMMON open failed: 1
+hint-sensor query failed: 1
+hint-sensor model unavailable: 1
+hint-no system dump service: 1
+hint-calibration conversion failed: 1
+hint-metadata update failed: 1
+hint-process terminated with SIGSEGV: 1
+
+no DMA heap or ION
+COMMON open failed
+sensor query failed
+sensor model unavailable
+no system dump service
+calibration conversion failed
+metadata update failed
+process terminated with SIGSEGV
+supported camera query failed
+
+task 68 provider execve provider OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 75 openat /dev/video100 ENOENT
+task 75 openat /dev/video101 ENOENT
+task 68 provider SIGSEGV SEGV_MAPERR at 0x2f98
+task 68 provider connect /dev/socket/tombstoned_crash ENOENT
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider openat /vendor/lib64/hw/camera.s5e8855.so OK
+task 68 provider SIGSEGV SEGV_MAPERR at 0x2f98
+task 60 SIGTERM
+task 58 SIGTERM

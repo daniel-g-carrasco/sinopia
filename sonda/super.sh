@@ -13,9 +13,6 @@
 #   super.sh wifi            turns the Wi-Fi interface on and lists the
 #                            networks in range
 
-export PATH=/sonda/bin:/system/bin
-. /sonda/common.sh
-
 SUPER=/dev/by-name/super
 SLOT=0                          # metadata slot: 0 holds the _a partitions
 WORK=/sonda/super
@@ -45,12 +42,15 @@ numbers() {
     od -An -tu"$4" -j "$2" -N $(($3 * $4)) "$1"
 }
 
-tables() {
+# shellcheck disable=SC2046 # od returns rows of whitespace-separated integers.
+tables() (
+    set -f
     # Writes $WORK/<name>.table for every partition that has extents and
-    # prints the names.
+    # prints the names. The optional second argument selects one partition.
     device=$1
+    wanted=${2:-}
     metadata=$WORK/metadata.bin
-    mkdir -p $WORK
+    mkdir -p "$WORK"
     set -- $(numbers "$device" $LP_RESERVED 1 4)
     [ "$1" = $LP_GEOMETRY_MAGIC ] || { echo "super: no geometry in $device" >&2; return 1; }
     set -- $(numbers "$device" $((LP_RESERVED + 40)) 2 4)
@@ -58,33 +58,35 @@ tables() {
     start=$((LP_RESERVED + 2 * LP_GEOMETRY_SIZE + size * SLOT))
     [ $SLOT -lt "$2" ] && [ $((start % 4096)) = 0 ] && [ $((size % 4096)) = 0 ] ||
         { echo "super: unexpected geometry: size $size, slots $2" >&2; return 1; }
-    dd if="$device" of=$metadata bs=4096 skip=$((start / 4096)) count=$((size / 4096)) 2> /dev/null
+    dd if="$device" of="$metadata" bs=4096 skip=$((start / 4096)) count=$((size / 4096)) 2> /dev/null
 
-    set -- $(numbers $metadata 0 3 4)
+    set -- $(numbers "$metadata" 0 3 4)
     [ "$1" = $LP_HEADER_MAGIC ] || { echo "super: no metadata in slot $SLOT" >&2; return 1; }
     header=$3
-    set -- $(numbers $metadata 80 6 4)
+    set -- $(numbers "$metadata" 80 6 4)
     partitions=$((header + $1)) partition_count=$2 partition_size=$3
     extents=$((header + $4)) extent_size=$6
 
     i=0
-    while [ $i -lt $partition_count ]; do
+    while [ "$i" -lt "$partition_count" ]; do
         at=$((partitions + i * partition_size))
         i=$((i + 1))
-        name=$(dd if=$metadata bs=1 skip=$at count=$LP_NAME_SIZE 2> /dev/null | tr -d '\000')
-        set -- $(numbers $metadata $((at + LP_NAME_SIZE)) 4 4)
+        name=$(dd if="$metadata" bs=1 skip=$at count=$LP_NAME_SIZE 2> /dev/null | tr -d '\000')
+        [ -z "$wanted" ] || [ "$name" = "$wanted" ] || continue
+        case $name in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+        set -- $(numbers "$metadata" $((at + LP_NAME_SIZE)) 4 4)
         first=$2 count=$3
-        [ $count -gt 0 ] || continue
+        [ "$count" -gt 0 ] || continue
         : > "$WORK/$name.table"
         sector=0
         j=0
-        while [ $j -lt $count ]; do
+        while [ "$j" -lt "$count" ]; do
             at=$((extents + (first + j) * extent_size))
             j=$((j + 1))
-            sectors=$(numbers $metadata $at 1 8)
-            kind=$(numbers $metadata $((at + 8)) 1 4)
-            physical=$(numbers $metadata $((at + 12)) 1 8)
-            source=$(numbers $metadata $((at + 20)) 1 4)
+            sectors=$(numbers "$metadata" $at 1 8)
+            kind=$(numbers "$metadata" $((at + 8)) 1 4)
+            physical=$(numbers "$metadata" $((at + 12)) 1 8)
+            source=$(numbers "$metadata" $((at + 20)) 1 4)
             sectors=$((sectors)) kind=$((kind)) physical=$((physical)) source=$((source))
             if [ $kind = $LP_LINEAR ] && [ $source = 0 ]; then
                 echo "$sector $sectors linear $device $physical"
@@ -98,7 +100,7 @@ tables() {
         done
         echo "$name"
     done
-}
+)
 
 list() {
     for name in $(tables "${1:-$SUPER}"); do
@@ -131,7 +133,7 @@ replace_modules() {
     # stock one of the same name, so that modprobe loads ours, with the stock
     # dependencies and at the stock moment. Nothing is written: it is a
     # mount, and the partitions stay read only.
-    for file in $REPLACEMENTS/*.ko; do
+    for file in "$REPLACEMENTS"/*.ko; do
         stock=$1/${file##*/}
         [ -e "$file" ] && [ -e "$stock" ] || continue
         grep -q " $stock " /proc/mounts && continue
@@ -143,8 +145,8 @@ replace_modules() {
 load_modules() {
     # Same order and options as Android's /vendor/bin/init.insmod.sh.
     for dir in $MODULE_DIRS; do
-        replace_modules $dir
-        modprobe -s -b -d $dir --all=$dir/modules.load
+        replace_modules "$dir"
+        modprobe -s -b -d "$dir" --all="$dir/modules.load"
         echo "super: modprobe $dir rc=$?, $(loaded_modules) modules loaded"
     done
     make_nodes
@@ -177,6 +179,15 @@ wifi() {
     sleep $WIFI_START_S
     iw dev $WIFI_INTERFACE scan | grep -E '^BSS|SSID:|signal:|freq:'
 }
+
+# The running system can use the same read-only parser without the probe PATH,
+# common.sh or the boot actions. The caller supplies its own scratch directory.
+if [ "${S10FE_SUPER_LIBRARY:-0}" = 1 ]; then
+    return 0
+fi
+export PATH=/sonda/bin:/system/bin
+# shellcheck source=sonda/common.sh
+. /sonda/common.sh
 
 case ${1:-} in
     list) list "${2:-}" ;;

@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Decode an H.264 elementary stream with the tablet's hardware decoder, by hand.
+"""Decode an H.264 or VP9 stream with the tablet's hardware decoder, by hand.
 
 A test for the driver, not a player: it talks V4L2 to the decoder node the way
 a program would, one ioctl at a time, says what each answers, counts the frames
@@ -12,11 +12,18 @@ that come out and can save one of them. It works in two ways:
                     GStreamer and FFmpeg do
 
 Usage: mfc-decode-test [--memory dmabuf|mmap] [--frames-memory dmabuf|mmap]
-                       [--device /dev/video6] [--frames N] [--save FRAME FILE]
+                       [--device /dev/videoN] [--frames N] [--save FRAME FILE]
                        STREAM.h264
 
 --frames-memory chooses the frame buffers apart from the input buffers, which
 is how a fault is told from one queue to the other.
+--stateful waits for SOURCE_CHANGE and uses DECODER_CMD STOP and START.
+--changes N checks for N more SOURCE_CHANGE events in a concatenated stream.
+--restart FILE feeds a second stream on the same queues after START.
+--reference FILE checks both visible planes against tightly packed raw NV12.
+--early-stop checks STOP on the standard node before CAPTURE starts.
+--case runs a named test in a child with its own deadline and prints one result.
+--codec vp9 reads IVF with one visible picture and timestamp per packet.
 
 The stream is H.264 in byte-stream format (Annex B), for example from
   gst-launch-1.0 filesrc location=clip.mp4 ! qtdemux ! h264parse ! \
@@ -25,22 +32,38 @@ A saved frame is raw NV12, luma plane then chroma plane, at the size printed.
 """
 import argparse
 import ctypes
+import errno
 import fcntl
+import json
 import mmap
 import os
 import select
+import stat
+import struct
+import subprocess
 import sys
+import tempfile
 import time
 import zlib
+from contextlib import ExitStack
+from pathlib import Path
 from ctypes import c_int32, c_uint8, c_uint16, c_uint32, c_uint64, c_ulong, c_void_p
 
 CAPTURE, OUTPUT = 9, 10                 # V4L2_BUF_TYPE_VIDEO_{CAPTURE,OUTPUT}_MPLANE
 MEMORY = {"mmap": 1, "dmabuf": 4}
+CAP_STREAMING = 0x04000000
+CAP_VIDEO_M2M_MPLANE = 0x00004000
 H264 = int.from_bytes(b"H264", "little")
+VP9 = int.from_bytes(b"VP90", "little")
+NV12 = int.from_bytes(b"NV12", "little")
 NV12M = int.from_bytes(b"NM12", "little")
 MIN_BUFFERS_FOR_CAPTURE = 0x00980927
 BUF_FLAG_LAST = 0x00100000
+BUF_FLAG_ERROR = 0x40
 SEL_TGT_COMPOSE = 0x100
+SOURCE_CHANGE = 5
+SOURCE_CHANGE_RESOLUTION = 1
+START, STOP = 0, 1
 STREAM_BUFFERS = 4
 STREAM_BUFFER_SIZE = 2 << 20
 EXTRA_FRAME_BUFFERS = 4
@@ -48,12 +71,27 @@ HEAP = "/dev/dma_heap/system"
 QUIET_S = 3                             # no frame for this long after the last input: stop
 
 
+class Capability(ctypes.Structure):
+    _fields_ = [("driver", c_uint8 * 16), ("card", c_uint8 * 32),
+                ("bus_info", c_uint8 * 32), ("version", c_uint32),
+                ("capabilities", c_uint32), ("device_caps", c_uint32),
+                ("reserved", c_uint32 * 3)]
+
+
+class FormatDescription(ctypes.Structure):
+    _fields_ = [("index", c_uint32), ("type", c_uint32), ("flags", c_uint32),
+                ("description", c_uint8 * 32), ("pixelformat", c_uint32),
+                ("mbus_code", c_uint32), ("reserved", c_uint32 * 3)]
+
+
 class PlaneFormat(ctypes.Structure):
+    _layout_ = "ms"
     _pack_ = 1
     _fields_ = [("sizeimage", c_uint32), ("bytesperline", c_uint32), ("reserved", c_uint16 * 6)]
 
 
 class PixFormat(ctypes.Structure):
+    _layout_ = "ms"
     _pack_ = 1
     _fields_ = [("width", c_uint32), ("height", c_uint32), ("pixelformat", c_uint32),
                 ("field", c_uint32), ("colorspace", c_uint32), ("plane_fmt", PlaneFormat * 8),
@@ -104,6 +142,23 @@ class Control(ctypes.Structure):
     _fields_ = [("id", c_uint32), ("value", c_int32)]
 
 
+class ExtValue(ctypes.Union):
+    _fields_ = [("value", c_int32), ("value64", ctypes.c_int64)]
+
+
+class ExtControl(ctypes.Structure):
+    _layout_ = "ms"
+    _pack_ = 1
+    _fields_ = [("id", c_uint32), ("size", c_uint32), ("reserved", c_uint32),
+                ("data", ExtValue)]
+
+
+class ExtControls(ctypes.Structure):
+    _fields_ = [("which", c_uint32), ("count", c_uint32), ("error_idx", c_uint32),
+                ("request_fd", c_int32), ("reserved", c_uint32),
+                ("controls", ctypes.POINTER(ExtControl))]
+
+
 class ExportBuffer(ctypes.Structure):
     _fields_ = [("type", c_uint32), ("index", c_uint32), ("plane", c_uint32),
                 ("flags", c_uint32), ("fd", c_int32), ("reserved", c_uint32 * 11)]
@@ -118,6 +173,25 @@ class Selection(ctypes.Structure):
                 ("r", Rectangle), ("reserved", c_uint32 * 9)]
 
 
+class EventData(ctypes.Union):
+    _fields_ = [("changes", c_uint32), ("raw", c_uint64 * 8)]
+
+
+class Event(ctypes.Structure):
+    _fields_ = [("type", c_uint32), ("data", EventData), ("pending", c_uint32),
+                ("sequence", c_uint32), ("timestamp", Timeval), ("id", c_uint32),
+                ("reserved", c_uint32 * 8)]
+
+
+class Subscription(ctypes.Structure):
+    _fields_ = [("type", c_uint32), ("id", c_uint32), ("flags", c_uint32),
+                ("reserved", c_uint32 * 5)]
+
+
+class DecoderCommand(ctypes.Structure):
+    _fields_ = [("cmd", c_uint32), ("flags", c_uint32), ("data", c_uint64 * 8)]
+
+
 class HeapAllocation(ctypes.Structure):
     _fields_ = [("len", c_uint64), ("fd", c_uint32), ("fd_flags", c_uint32),
                 ("heap_flags", c_uint64)]
@@ -128,6 +202,8 @@ def request(direction, kind, number, structure):
 
 
 WRITE, READ = 1, 2
+QUERYCAP = request(READ, "V", 0, Capability)
+ENUM_FMT = request(READ | WRITE, "V", 2, FormatDescription)
 G_FMT = request(READ | WRITE, "V", 4, Format)
 S_FMT = request(READ | WRITE, "V", 5, Format)
 REQBUFS = request(READ | WRITE, "V", 8, RequestBuffers)
@@ -138,21 +214,76 @@ DQBUF = request(READ | WRITE, "V", 17, Buffer)
 STREAMON = request(WRITE, "V", 18, c_int32)
 STREAMOFF = request(WRITE, "V", 19, c_int32)
 G_CTRL = request(READ | WRITE, "V", 27, Control)
+G_EXT_CTRLS = request(READ | WRITE, "V", 71, ExtControls)
+TRY_FMT = request(READ | WRITE, "V", 64, Format)
+DQEVENT = request(READ, "V", 89, Event)
+SUBSCRIBE_EVENT = request(WRITE, "V", 90, Subscription)
+UNSUBSCRIBE_EVENT = request(WRITE, "V", 91, Subscription)
+DECODER_CMD = request(READ | WRITE, "V", 96, DecoderCommand)
 G_SELECTION = request(READ | WRITE, "V", 94, Selection)
 HEAP_ALLOC = request(READ | WRITE, "H", 0, HeapAllocation)
+
+
+DMA_BUF_SYNC = request(WRITE, "b", 0, c_uint64)
+DMA_BUF_SYNC_READ, DMA_BUF_SYNC_END = 1, 4
 
 
 def say(text):
     print(text, flush=True)
 
 
-def ask(device, name, code, argument):
+def ask(device, name, code, argument, allow=()):
     """One ioctl, with its name and outcome on the line."""
     try:
         fcntl.ioctl(device, code, argument)
     except OSError as error:
+        if error.errno in allow:
+            say(f"{name}: errno {error.errno}")
+            return error.errno
         say(f"{name}: FAILED, {error.strerror} (errno {error.errno})")
         raise SystemExit(1) from error
+    return 0
+
+
+def expect_error(device, name, code, argument, expected):
+    if ask(device, name, code, argument, (expected,)) != expected:
+        raise SystemExit(f"{name}: expected errno {expected}")
+
+
+def decoder_nodes():
+    config = Path(__file__).resolve().parent / "config/mfc-stateful/decoder-nodes.tsv"
+    return {role: (path, name) for role, path, name in
+            (row.split() for row in config.read_text().splitlines())}
+
+
+def capture_formats(fd):
+    for index in range(256):
+        desc = FormatDescription(index=index, type=CAPTURE)
+        if ask(fd, f"ENUM_FMT CAPTURE {index}", ENUM_FMT, desc, (errno.EINVAL,)):
+            return
+        yield desc.pixelformat
+    raise SystemExit("unterminated CAPTURE format enumeration")
+
+
+def verify_node(fd, role):
+    path, name = decoder_nodes()[role]
+    info = os.fstat(fd)
+    if not stat.S_ISCHR(info.st_mode):
+        raise SystemExit(f"{role}: opened file is not a character device")
+    sysdev = Path(f"/sys/dev/char/{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}")
+    if (sysdev.resolve().name != Path(path).name or
+            not (sysdev / "name").is_file() or (sysdev / "name").read_text().strip() != name):
+        raise SystemExit(f"{role}: expected {path} ({name}), got {sysdev.resolve()}")
+    cap = Capability()
+    ask(fd, "QUERYCAP", QUERYCAP, cap)
+    required = CAP_VIDEO_M2M_MPLANE | CAP_STREAMING
+    if cap.device_caps & required != required:
+        raise SystemExit(f"{role}: capabilities {cap.device_caps:#x} lack streaming mem2mem mplane")
+    formats = list(capture_formats(fd))
+    if NV12M not in formats or (NV12 in formats) != (role == "stateful"):
+        raise SystemExit(f"{role}: unexpected CAPTURE formats {formats}")
+    say(f"{role}: {path} {name}, CAPTURE " +
+        " ".join(fmt.to_bytes(4, "little").decode("ascii", "replace") for fmt in formats))
 
 
 def access_units(stream):
@@ -165,6 +296,8 @@ def access_units(stream):
         at = stream.find(b"\x00\x00\x01", at + 3)
     units, begin, has_picture = [], None, False
     for number, start in enumerate(starts):
+        if start + 4 >= len(stream):
+            raise SystemExit("truncated H.264 NAL")
         kind = stream[start + 3] & 0x1F
         slice_start = kind in (1, 5) and stream[start + 4] & 0x80   # first_mb_in_slice == 0
         other = kind not in (1, 5)
@@ -175,26 +308,68 @@ def access_units(stream):
             begin, has_picture = start, False
         if kind in (1, 5):
             has_picture = True
-    if begin is not None:
+    if begin is not None and has_picture:
         units.append(stream[begin:])
     return [b"\x00" + unit for unit in units]
+
+
+def ivf_packets(stream):
+    """Read VP9 from IVF, whose frame sizes delimit the input packets."""
+    header = struct.Struct("<4sHH4sHHIIII")
+    if len(stream) < header.size:
+        raise SystemExit("truncated IVF header")
+    signature, version, offset, codec, *_ = header.unpack_from(stream)
+    if signature != b"DKIF" or version or codec != b"VP90" or not header.size <= offset <= len(stream):
+        raise SystemExit("expected VP9 in IVF")
+    packets = []
+    packet = struct.Struct("<IQ")
+    while offset < len(stream):
+        if len(stream) - offset < packet.size:
+            raise SystemExit("truncated IVF packet header")
+        length, _ = packet.unpack_from(stream, offset)
+        offset += packet.size
+        if not length or offset + length > len(stream):
+            raise SystemExit("invalid IVF packet length")
+        packets.append(stream[offset:offset + length])
+        offset += length
+    return packets
 
 
 class Queue:
     """One of the decoder's two queues, with its buffers."""
 
-    def __init__(self, device, kind, memory):
-        self.device, self.kind, self.memory = device, kind, memory
+    def __init__(self, device, kind, memory, imports=()):
+        self.device, self.kind, self.memory, self.imports = device, kind, memory, imports
         self.name = "input" if kind == OUTPUT else "frames"
         self.maps = []                  # per buffer, per plane: the mapping
         self.fds = []                   # per buffer, per plane: the dma-buf, when ours
         self.sizes = []
+        self.pending = set()
+        self.queued = self.rejected = self.returned = self.peak = 0
+
+    def census(self):
+        say(f"{self.name}: slots {len(self.maps)}, kernel-owned {len(self.pending)} "
+            f"(peak {self.peak}), QBUF accepted {self.queued}, refused {self.rejected}, "
+            f"DQBUF {self.returned}")
+
+    def probe(self, active=False, replacing=False):
+        result = ask(self.device, f"REQBUFS {self.name} 0 (queue constructor)", REQBUFS,
+                     RequestBuffers(type=self.kind, memory=MEMORY[self.memory]),
+                     (errno.EBUSY,) if active or replacing else ())
+        if active and result != errno.EBUSY:
+            raise SystemExit("REQBUFS(0) unexpectedly released streaming CAPTURE")
+
+    def destroy(self):
+        self.stream(False)
+        self.release()
 
     def allocate(self, count, sizes):
         self.sizes = sizes
         wanted = RequestBuffers(count=count, type=self.kind, memory=MEMORY[self.memory])
         ask(self.device, f"REQBUFS {self.name} {self.memory} x{count}", REQBUFS, wanted)
-        say(f"REQBUFS {self.name}: {wanted.count} buffers")
+        say(f"REQBUFS {self.name}: requested {count}, allocated {wanted.count}")
+        if self.imports and wanted.count != len(self.imports):
+            raise SystemExit("DMABUF allocation did not match the exported slot count")
         for index in range(wanted.count):
             maps, fds = [], []
             if self.memory == "mmap":
@@ -210,6 +385,15 @@ class Queue:
                     maps.append(mmap.mmap(self.device, plane.length, mmap.MAP_SHARED,
                                           mmap.PROT_READ | mmap.PROT_WRITE,
                                           offset=plane.m.mem_offset))
+            elif self.imports:
+                for original, size in zip(self.imports[index], sizes, strict=True):
+                    length = os.lseek(original, 0, os.SEEK_END)
+                    if length < size:
+                        raise SystemExit("exported DMABUF is too small for import")
+                    fd = os.dup(original)
+                    fds.append(fd)
+                    maps.append(mmap.mmap(fd, length, mmap.MAP_SHARED,
+                                          mmap.PROT_READ | mmap.PROT_WRITE))
             else:
                 with open(HEAP, "rb") as heap:
                     for size in sizes:
@@ -223,7 +407,7 @@ class Queue:
             self.fds.append(fds)
         return wanted.count
 
-    def queue(self, index, used=None, stamp=0):
+    def queue(self, index, used=None, stamp=0, allow=()):
         planes = (Plane * len(self.sizes))()
         for number, plane in enumerate(planes):
             plane.length = len(self.maps[index][number])
@@ -234,7 +418,19 @@ class Queue:
                         length=len(planes))
         buffer.m.planes = planes
         buffer.timestamp.sec = stamp
-        ask(self.device, f"QBUF {self.name} {index}", QBUF, buffer)
+        try:
+            result = ask(self.device, f"QBUF {self.name} {index}", QBUF, buffer, allow)
+        except OSError:
+            self.rejected += 1
+            self.census()
+            raise
+        if result:
+            self.rejected += 1
+        else:
+            self.queued += 1
+            self.pending.add(index)
+            self.peak = max(self.peak, len(self.pending))
+        return result
 
     def dequeue(self):
         planes = (Plane * 8)()
@@ -244,151 +440,900 @@ class Queue:
             fcntl.ioctl(self.device, DQBUF, buffer)
         except BlockingIOError:
             return None
-        return buffer, [plane.bytesused for plane in planes[:len(self.sizes)]]
+        self.returned += 1
+        self.pending.discard(buffer.index)
+        return buffer, planes[:len(self.sizes)]
 
-    def export(self, index, plane):
-        """The buffer as a dma-buf, the way a program hands a frame to the screen."""
+    def export_fd(self, index, plane):
+        """Export a dma-buf. The caller owns the returned descriptor."""
         wish = ExportBuffer(type=self.kind, index=index, plane=plane,
                             flags=os.O_RDWR | os.O_CLOEXEC)
         ask(self.device, f"EXPBUF {self.name} {index}/{plane}", EXPBUF, wish)
-        size = os.lseek(wish.fd, 0, os.SEEK_END)
-        os.close(wish.fd)
-        return size
+        return wish.fd
+
+    def export(self, index, plane):
+        fd = self.export_fd(index, plane)
+        try:
+            return os.lseek(fd, 0, os.SEEK_END)
+        finally:
+            os.close(fd)
 
     def stream(self, on):
         ask(self.device, f"STREAM{'ON' if on else 'OFF'} {self.name}",
             STREAMON if on else STREAMOFF, c_int32(self.kind))
+        if not on:
+            self.pending.clear()
+
+    def release(self):
+        self.unmap()
+        ask(self.device, f"REQBUFS {self.name} 0", REQBUFS,
+            RequestBuffers(type=self.kind, memory=MEMORY[self.memory]))
+
+    def unmap(self):
+        for planes, fds in zip(self.maps, self.fds):
+            for plane in planes:
+                plane.close()
+            for fd in fds:
+                os.close(fd)
+        self.maps.clear()
+        self.fds.clear()
 
 
-def main():
+def events(device):
+    while True:
+        event = Event()
+        try:
+            fcntl.ioctl(device, DQEVENT, event)
+        except OSError as error:
+            if error.errno in (errno.ENOENT, errno.EAGAIN):
+                return
+            raise
+        say(f"DQEVENT: type={event.type} changes={event.data.changes}")
+        if event.type == SOURCE_CHANGE and not event.data.changes & SOURCE_CHANGE_RESOLUTION:
+            raise SystemExit("SOURCE_CHANGE has no resolution bit")
+        yield event.type
+
+
+def frame_selection(device, target):
+    inside = Selection(type=CAPTURE, target=target)
+    ask(device, "G_SELECTION", G_SELECTION, inside)
+    say(f"the picture inside: {inside.r.width}x{inside.r.height} at {inside.r.left},{inside.r.top}")
+    return inside.r
+
+
+def capture_minimum_ext(device, allow=()):
+    values = (ExtControl * 1)(ExtControl(id=MIN_BUFFERS_FOR_CAPTURE))
+    controls = ExtControls(count=len(values), controls=values)
+    error = ask(device, "G_EXT_CTRLS CUR_VAL MIN_BUFFERS_FOR_CAPTURE", G_EXT_CTRLS,
+                controls, allow)
+    return 0 if error else values[0].data.value
+
+
+def capture_minimum(device, extended=False):
+    needed = Control(id=MIN_BUFFERS_FOR_CAPTURE)
+    ask(device, "G_CTRL MIN_BUFFERS_FOR_CAPTURE", G_CTRL, needed)
+    if extended:
+        value = capture_minimum_ext(device)
+        if needed.value <= 0 or value != needed.value:
+            raise SystemExit(f"CAPTURE minima differ: G_CTRL={needed.value}, G_EXT_CTRLS={value}")
+        say(f"G_CTRL and G_EXT_CTRLS agree on CAPTURE minimum {value}")
+    return needed.value
+
+
+def layout(pix):
+    return (pix.pixelformat, pix.width, pix.height, pix.field, pix.num_planes,
+            [(p.bytesperline, p.sizeimage) for p in pix.plane_fmt[:pix.num_planes]])
+
+
+def report_layout(log, frames, inside, index, payload, exports):
+    found = Format(type=CAPTURE)
+    ask(frames.device, "G_FMT CAPTURE for layout report", G_FMT, found)
+    pix = found.fmt.pix_mp
+    if pix.pixelformat != NV12 or pix.num_planes != 1:
+        raise SystemExit("layout replay requires contiguous NV12")
+    pitch = pix.plane_fmt[0].bytesperline
+    fd, = exports[index]
+    info = os.fstat(fd)
+    dma_size = os.lseek(fd, 0, os.SEEK_END)
+    query_offset = None
+    if frames.memory == "mmap":
+        planes = (Plane * pix.num_planes)()
+        buf = Buffer(index=index, type=CAPTURE, memory=MEMORY["mmap"], length=len(planes))
+        buf.m.planes = planes
+        ask(frames.device, f"QUERYBUF CAPTURE {index} for layout report", QUERYBUF, buf)
+        query_offset = planes[0].m.mem_offset
+
+    data = {
+        "phase": "export" if frames.memory == "mmap" else "import",
+        "fourcc": "NV12", "coded": [pix.width, pix.height],
+        "visible": [inside.left, inside.top, inside.width, inside.height],
+        "memory_planes": pix.num_planes, "color_planes": 2,
+        "pitch": [pitch, pitch], "sizeimage": pix.plane_fmt[0].sizeimage,
+        "dqbuf": {"index": index, "length": payload[0].length,
+                  "bytesused": payload[0].bytesused, "data_offset": payload[0].data_offset},
+        "mmap_cookie": query_offset,
+        "dmabuf": {"device": info.st_dev, "inode": info.st_ino, "size": dma_size},
+        "linear_offsets_from_v4l2": [payload[0].data_offset,
+                                    payload[0].data_offset + pitch * pix.height],
+        "producer": "MFC MMAP export", "drm_modifier_from_producer": None,
+    }
+    print(json.dumps(data), file=log, flush=True)
+
+
+def configure_frames(frames, fourcc=None, extra=EXTRA_FRAME_BUFFERS,
+                     *, chromium=False, exact_count=False):
+    device = frames.device
+    found = Format(type=CAPTURE)
+    if chromium:
+        coded = Format(type=CAPTURE)
+        ask(device, "G_FMT Chromium coded size", G_FMT, coded)
+        candidates = set(capture_formats(device))
+        if fourcc not in candidates:
+            raise SystemExit("requested CAPTURE format was not enumerated")
+        inside = frame_selection(device, SEL_TGT_COMPOSE)
+        minimum = max(8, capture_minimum_ext(device, (errno.EINVAL, errno.ENOTTY)))
+        if minimum > 18:
+            raise SystemExit(f"CAPTURE minimum exceeds Chromium maximum: {minimum}")
+    if fourcc is None:
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.ioctl(device, G_FMT, found)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+    else:
+        found.fmt.pix_mp.pixelformat = fourcc
+        if chromium:
+            found.fmt.pix_mp.width = coded.fmt.pix_mp.width
+            found.fmt.pix_mp.height = coded.fmt.pix_mp.height
+        if fourcc == NV12 and not chromium:
+            preview = Format(type=CAPTURE)
+            preview.fmt.pix_mp.pixelformat = fourcc
+            ask(device, "TRY_FMT NV12 after header", TRY_FMT, preview)
+        ask(device, "S_FMT frames", S_FMT, found)
+        if fourcc == NV12 and not chromium and layout(preview.fmt.pix_mp) != layout(found.fmt.pix_mp):
+            raise SystemExit("NV12 TRY_FMT and S_FMT disagree")
+        if found.fmt.pix_mp.pixelformat != fourcc:
+            raise SystemExit("CAPTURE did not retain the requested fourcc")
+    if chromium:
+        if found.fmt.pix_mp.width < coded.fmt.pix_mp.width or found.fmt.pix_mp.height < coded.fmt.pix_mp.height:
+            raise SystemExit("CAPTURE format does not contain Chromium's coded size")
+        ask(device, "G_FMT CAPTURE before REQBUFS", G_FMT, found)
+    picture = found.fmt.pix_mp
+    sizes = [picture.plane_fmt[plane].sizeimage for plane in range(picture.num_planes)]
+    say(f"CAPTURE {picture.width}x{picture.height} "
+        f"{picture.pixelformat.to_bytes(4, 'little').decode()} planes {sizes} "
+        f"stride {picture.plane_fmt[0].bytesperline}")
+    if chromium:
+        requested = minimum + 2 if frames.memory == "mmap" else 32
+    else:
+        inside = frame_selection(device, SEL_TGT_COMPOSE)
+        minimum = capture_minimum(device, extended=fourcc is not None)
+        requested = minimum + extra
+    count = frames.allocate(requested, sizes)
+    if chromium and count < requested:
+        raise SystemExit(f"CAPTURE allocated {count}, Chromium requires {requested}")
+    if not count or count < minimum:
+        raise SystemExit(f"CAPTURE allocated {count}, minimum {minimum}")
+    if exact_count and count != minimum + extra:
+        raise SystemExit(f"CAPTURE allocated {count}; want exactly {minimum + extra}")
+    if frames.memory == "mmap" and not chromium:
+        for index, size in enumerate(sizes):
+            exported = frames.export(0, index)
+            if exported < size:
+                raise SystemExit(f"EXPBUF plane {index} is smaller than sizeimage")
+            say(f"EXPBUF frames: plane {index} has {exported} bytes")
+    if chromium:
+        frames.stream(True)
+    for index in range(count):
+        frames.queue(index)
+    if not chromium:
+        frames.stream(True)
+    return picture, inside
+
+
+def visible_planes(picture, inside, maps, payload):
+    """Return tightly packed visible Y and UV, using bytesused as the limit."""
+    if (picture.pixelformat not in (NV12, NV12M) or len(maps) != picture.num_planes or
+            len(maps) != (1 if picture.pixelformat == NV12 else 2)):
+        raise SystemExit("expected an 8-bit NV12 layout")
+    if (inside.left < 0 or inside.top < 0 or not inside.width or not inside.height or
+            inside.left + inside.width > picture.width or
+            inside.top + inside.height > picture.height):
+        raise SystemExit("COMPOSE lies outside the coded picture")
+
+    def extract(index, offset, stride, left, top, width, height):
+        start = payload[index].data_offset + offset + top * stride + left
+        end = start + (height - 1) * stride + width
+        if left + width > stride or end > min(payload[index].bytesused, len(maps[index])):
+            raise SystemExit(f"CAPTURE plane {index} payload is too short for the visible picture")
+        return b"".join(maps[index][row:row + width] for row in range(start, end, stride))
+
+    pitch = picture.plane_fmt[0].bytesperline
+    y = extract(0, 0, pitch, inside.left, inside.top, inside.width, inside.height)
+    contiguous = len(maps) == 1
+    uv_left = inside.left & ~1
+    uv_width = ((inside.left + inside.width + 1) & ~1) - uv_left
+    uv_top = inside.top // 2
+    uv_height = (inside.top + inside.height + 1) // 2 - uv_top
+    uv = extract(0 if contiguous else 1, pitch * picture.height if contiguous else 0,
+                 pitch if contiguous else picture.plane_fmt[1].bytesperline,
+                 uv_left, uv_top, uv_width, uv_height)
+    return y, uv
+
+
+def check_reference(reference, y, uv, index):
+    if reference.read(len(y)) != y:
+        raise SystemExit(f"frame {index}: luma differs from reference")
+    if reference.read(len(uv)) != uv:
+        raise SystemExit(f"frame {index}: chroma differs from reference")
+
+
+def check_timestamps(stamps, count):
+    expected = set(range(count))
+    actual = set(stamps)
+    if actual != expected or len(stamps) != count:
+        raise SystemExit(f"Expected {count} frames, got {len(stamps)}. "
+                         f"Missing timestamps: {sorted(expected - actual)[:10]}, "
+                         f"unexpected timestamps: {sorted(actual - expected)[:10]}")
+
+
+CASES = {
+    "fixed": (),
+    "restart": (),
+    "restart-capture": ("--restart-capture",),
+    "two-instances": (),
+    "legacy-with-stateful-probe": (),
+    "legacy-with-stateful-close-first": (),
+    "legacy-with-stateful-close-last": (),
+    "early-stop": ("--frames", "2", "--early-stop"),
+    "change-reallocate": ("--changes", "1", "--check-change-order"),
+    "change-low-buffers": ("--changes", "1", "--check-change-order", "--extra-capture", "1",
+                           "--hold-destination"),
+    "chromium-change": ("--changes", "1", "--chromium", "change"),
+    "change-unsubscribe": ("--changes", "1", "--check-change-order", "--unsubscribe-during-change"),
+    "event-lifecycle": ("--event-lifecycle",),
+    "seek-before-event": ("--seek-before-event",),
+    "chromium-reinitialize": ("--chromium", "reinitialize"),
+    "chromium-reinitialize-dmabuf": ("--chromium", "reinitialize",
+                                    "--frames-memory", "dmabuf", "--retain-external"),
+    "chromium-short-reinitialize": ("--chromium", "reinitialize", "--short-restart"),
+    "chromium-reset": ("--chromium", "reset"),
+    "chromium-destroy-output-first": ("--chromium", "output-first"),
+    "chromium-destroy-capture-first": ("--chromium", "capture-first"),
+    "display-change-error": ("--changes", "1", "--check-change-order", "--reject-change"),
+    "sei-change-error": ("--changes", "1", "--check-change-order", "--reject-change"),
+}
+
+
+REPLAY_CASES = {"restart", "restart-capture", "chromium-reset", "chromium-reinitialize",
+                "chromium-short-reinitialize", "chromium-reinitialize-dmabuf"}
+
+
+def run_case(options):
+    command = [sys.executable, __file__, options.stream, "--stateful",
+               "--memory", options.memory, "--frames-memory", options.frames_memory or options.memory,
+               "--device", options.device, "--capture", options.capture, "--codec", options.codec,
+               "--check-output", *CASES[options.case]]
+    restart = options.restart or (options.stream if options.case in REPLAY_CASES else None)
+    for flag, value in (("--reference", options.reference), ("--restart", restart)):
+        if value:
+            command.extend([flag, value])
+    if options.sizes:
+        command.extend(["--sizes", *options.sizes])
+    deadline = time.monotonic() + options.deadline
+    with (open(options.report, "x") if options.report else
+          tempfile.NamedTemporaryFile(mode="w", prefix="mfc-probe-", suffix=".log",
+                                      delete=False)) as full_report, \
+         tempfile.TemporaryDirectory(prefix="mfc-probe-") as directory:
+        commands = [command]
+        markers = Path(directory)
+        legacy_case = options.case.startswith("legacy-with-")
+        if options.case == "two-instances":
+            commands = [command + ["--ready", str(markers / str(index)),
+                                   "--peer", str(markers / str(1 - index))] for index in range(2)]
+        if legacy_case:
+            legacy = [sys.executable, __file__, options.stream, "--memory", "mmap",
+                      "--codec", options.codec, "--ready", str(markers / "legacy-ready"),
+                      "--closed", str(markers / "legacy-closed")]
+            if options.reference:
+                legacy += ["--reference", options.reference]
+            if options.case == "legacy-with-stateful-probe":
+                legacy += ["--peer", str(markers / "stateful-closed")]
+                commands = [legacy, [sys.executable, __file__, "--probe-node", "stateful",
+                                     "--device", options.device]]
+            else:
+                stateful = command + ["--ready", str(markers / "stateful-ready"),
+                                      "--closed", str(markers / "stateful-closed")]
+                first = options.case == "legacy-with-stateful-close-first"
+                legacy += ["--peer", str(markers / ("stateful-closed" if first else "stateful-ready"))]
+                stateful += ["--peer", str(markers / ("legacy-ready" if first else "legacy-closed"))]
+                commands = [legacy, stateful]
+        children, reports, statuses = [], [], []
+        try:
+            for index, args in enumerate(commands):
+                if index == 1 and legacy_case:
+                    while not (markers / "legacy-ready").exists() and children[0].poll() is None:
+                        if time.monotonic() >= deadline:
+                            raise subprocess.TimeoutExpired(args, options.deadline)
+                        time.sleep(0.01)
+                    if not (markers / "legacy-ready").exists():
+                        break
+                report = tempfile.TemporaryFile(mode="w+t", dir=directory)
+                reports.append(report)
+                child = subprocess.Popen(args, stdout=report, stderr=subprocess.STDOUT)
+                children.append(child)
+                if index == 1 and options.case == "legacy-with-stateful-probe":
+                    if child.wait(timeout=max(0, deadline - time.monotonic())) == 0:
+                        (markers / "stateful-closed").touch()
+                    else:
+                        break
+            for child in children:
+                statuses.append(child.wait(timeout=max(0, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            statuses.append("timeout")
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                    try:
+                        child.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        pass
+        details = []
+        for index, report in enumerate(reports, 1):
+            report.seek(0)
+            output = report.read()
+            full_report.write(f"Child {index}, command {commands[index - 1]!r}, statuses {statuses}\n")
+            full_report.write(output)
+            details.append(" ".join(output.splitlines()[-1:]))
+            report.close()
+        report_path = full_report.name
+    passed = statuses == [0] * len(commands)
+    say(f"{options.case}: {'PASS' if passed else 'FAIL'} ({statuses}) "
+        f"{' | '.join(details)}; report {report_path}")
+    return int(not passed)
+
+
+def require_epipe(frames):
+    try:
+        frames.dequeue()
+    except OSError as error:
+        if error.errno != errno.EPIPE:
+            raise
+    else:
+        raise SystemExit("CAPTURE did not return EPIPE after LAST")
+
+
+def main(argv=None, *, measurement=None, exports=None, import_layout=False):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("stream")
+    parser.add_argument("stream", nargs="?")
     parser.add_argument("--memory", choices=sorted(MEMORY), default="dmabuf")
     parser.add_argument("--frames-memory", choices=sorted(MEMORY))
-    parser.add_argument("--device", default="/dev/video6")
+    parser.add_argument("--device", help="override path to the selected node")
+    parser.add_argument("--probe-node", choices=("legacy", "stateful"),
+                        help="verify the open node and CAPTURE format list without configuring it")
     parser.add_argument("--frames", type=int, default=0, help="stop after this many pictures in")
     parser.add_argument("--save", nargs=2, metavar=("FRAME", "FILE"))
-    options = parser.parse_args()
-
+    parser.add_argument("--layout-report", metavar="JSONL",
+                        help="decode with MMAP and reimport its exported CAPTURE buffers")
+    parser.add_argument("--stateful", action="store_true")
+    parser.add_argument("--capture", choices=["nm12", "nv12"], default="nm12")
+    parser.add_argument("--changes", type=int, default=0)
+    parser.add_argument("--codec", choices=["h264", "vp9"], default="h264")
+    parser.add_argument("--restart", metavar="STREAM")
+    parser.add_argument("--restart-capture", action="store_true")
+    parser.add_argument("--reference", metavar="RAW_NV12")
+    parser.add_argument("--sizes", nargs="+", metavar="WIDTHxHEIGHT")
+    parser.add_argument("--early-stop", action="store_true")
+    parser.add_argument("--empty-stop", action="store_true")
+    parser.add_argument("--case", choices=CASES)
+    parser.add_argument("--deadline", type=float, default=20)
+    parser.add_argument("--check-change-order", action="store_true")
+    parser.add_argument("--extra-capture", type=int, default=EXTRA_FRAME_BUFFERS)
+    parser.add_argument("--unsubscribe-during-change", action="store_true")
+    parser.add_argument("--event-lifecycle", action="store_true")
+    parser.add_argument("--seek-before-event", action="store_true")
+    parser.add_argument("--reject-change", action="store_true")
+    parser.add_argument("--check-output", action="store_true")
+    parser.add_argument("--report", metavar="FILE", help="complete log for --case")
+    parser.add_argument("--hold-destination", action="store_true")
+    parser.add_argument("--short-restart", action="store_true")
+    parser.add_argument("--retain-external", action="store_true")
+    parser.add_argument("--chromium", choices=("reinitialize", "reset", "change",
+                                               "output-first", "capture-first"))
+    parser.add_argument("--ready", help=argparse.SUPPRESS)
+    parser.add_argument("--peer", help=argparse.SUPPRESS)
+    parser.add_argument("--closed", help=argparse.SUPPRESS)
+    options = parser.parse_args(argv)
+    role = options.probe_node or ("stateful" if options.stateful or options.case else "legacy")
+    if options.device is None:
+        options.device = decoder_nodes()[role][0]
+    if options.probe_node:
+        if options.stream or options.case:
+            parser.error("--probe-node does not decode a stream")
+        fd = os.open(options.device, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            verify_node(fd, role)
+        finally:
+            os.close(fd)
+        return 0
+    if not options.stream:
+        parser.error("a coded stream is required")
+    if options.layout_report:
+        if (not options.stateful or options.capture != "nv12" or options.memory != "mmap" or
+                options.frames_memory not in (None, "mmap") or options.case or options.restart or
+                options.changes or options.chromium or options.save or not options.reference):
+            parser.error("--layout-report needs fixed stateful NV12/MMAP and a raw NV12 reference")
+        if measurement is None:
+            with open(options.layout_report, "x") as log, ExitStack() as descriptors:
+                captures = []
+                measure = (log, descriptors)
+                if main(argv, measurement=measure, exports=captures):
+                    return 1
+                return main(argv, measurement=measure, exports=captures, import_layout=True)
+        if import_layout:
+            options.frames_memory = "dmabuf"
+    if options.case:
+        if not 0 < options.deadline <= 300:
+            parser.error("--deadline must be between 0 and 300 seconds")
+        return run_case(options)
+    if options.changes < 0 or (options.changes and not options.stateful):
+        parser.error("--changes must be nonnegative and requires --stateful")
+    if (options.check_change_order or options.reject_change) and not options.changes:
+        parser.error("change-order checks require --changes")
+    if options.sizes and len(options.sizes) != options.changes + 1:
+        parser.error("--sizes needs one entry for the initial layout and each change")
+    if options.capture == "nv12" and not options.stateful:
+        parser.error("--capture nv12 requires --stateful")
+    if (options.restart or options.early_stop or options.empty_stop) and not options.stateful:
+        parser.error("--restart, --early-stop and --empty-stop require --stateful")
+    if options.empty_stop and (options.early_stop or options.memory != "mmap"):
+        parser.error("--empty-stop needs MMAP OUTPUT and cannot be combined with --early-stop")
+    if options.restart_capture and not options.restart:
+        parser.error("--restart-capture needs --restart")
+    if options.extra_capture < 0:
+        parser.error("--extra-capture must be nonnegative")
+    if (options.event_lifecycle or options.seek_before_event) and not options.stateful:
+        parser.error("event cases require --stateful")
+    if options.frames < 0:
+        parser.error("--frames must be nonnegative")
+    fourcc = NV12 if options.capture == "nv12" else NV12M
+    split = ivf_packets if options.codec == "vp9" else access_units
+    source_fourcc = VP9 if options.codec == "vp9" else H264
     with open(options.stream, "rb") as file:
-        units = access_units(file.read())
+        units = split(file.read())
     if options.frames:
         units = units[:options.frames]
+    if not units:
+        parser.error("the file has no coded pictures")
+    phase_end = first_phase_end = len(units)
+    if options.ready and phase_end < 2:
+        parser.error("concurrent cases require at least two pictures")
+    if options.restart:
+        with open(options.restart, "rb") as file:
+            restart_units = split(file.read())
+        if not restart_units:
+            parser.error("--restart contains no coded pictures")
+        units.extend(restart_units[:1] if options.short_restart else restart_units)
     say(f"{len(units)} pictures in the stream, the largest {max(map(len, units))} bytes")
 
-    device = os.open(options.device, os.O_RDWR | os.O_NONBLOCK)
-    source = Queue(device, OUTPUT, options.memory)
-    frames = Queue(device, CAPTURE, options.frames_memory or options.memory)
+    chromium = options.chromium is not None
+    if chromium and (not options.stateful or options.memory != "mmap"):
+        parser.error("Chromium sequences use stateful MMAP OUTPUT")
+    if options.short_restart and options.chromium != "reinitialize":
+        parser.error("--short-restart needs Chromium reinitialize")
+    if options.chromium in ("reinitialize", "reset") and not options.restart:
+        parser.error("the Chromium replay needs --restart")
+    if options.retain_external and (options.chromium != "reinitialize" or options.frames_memory != "dmabuf"):
+        parser.error("--retain-external needs Chromium reinitialize with DMABUF CAPTURE")
 
-    wanted = Format(type=OUTPUT)
-    wanted.fmt.pix_mp.pixelformat = H264
-    wanted.fmt.pix_mp.num_planes = 1
-    wanted.fmt.pix_mp.plane_fmt[0].sizeimage = STREAM_BUFFER_SIZE
-    ask(device, "S_FMT input H264", S_FMT, wanted)
-    wanted = Format(type=CAPTURE)
-    wanted.fmt.pix_mp.pixelformat = NV12M
-    ask(device, "S_FMT frames NM12", S_FMT, wanted)
+    def open_decoder():
+        fd = os.open(options.device, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            verify_node(fd, role)
+        except BaseException:
+            os.close(fd)
+            raise
+        output = Queue(fd, OUTPUT, options.memory)
+        capture = Queue(fd, CAPTURE, options.frames_memory or options.memory,
+                        imports=exports if import_layout else ())
+        return fd, output, capture
 
-    count = source.allocate(STREAM_BUFFERS, [STREAM_BUFFER_SIZE])
-    free = list(range(count))
+    def configure_output(queue):
+        wanted = Format(type=OUTPUT)
+        wanted.fmt.pix_mp.pixelformat = source_fourcc
+        wanted.fmt.pix_mp.num_planes = 1
+        wanted.fmt.pix_mp.plane_fmt[0].sizeimage = STREAM_BUFFER_SIZE
+        ask(queue.device, f"S_FMT input {options.codec}", S_FMT, wanted)
+        return wanted.fmt.pix_mp.plane_fmt[0].sizeimage
+
+    def allocate_output(queue, size):
+        if not chromium:
+            return queue.allocate(STREAM_BUFFERS, [STREAM_BUFFER_SIZE])
+        found = Format(type=OUTPUT)
+        ask(queue.device, "G_FMT OUTPUT before REQBUFS", G_FMT, found)
+        size = found.fmt.pix_mp.plane_fmt[0].sizeimage or size
+        count = 2 if options.codec == "vp9" else 16
+        actual = queue.allocate(count, [size])
+        if actual < count:
+            raise SystemExit(f"OUTPUT allocated {actual}, Chromium requires {count}")
+        return actual
+
+    device, source, frames = open_decoder()
+    if chromium:
+        source.probe()
+    output_size = configure_output(source)
+    if not options.stateful:
+        wanted = Format(type=CAPTURE)
+        wanted.fmt.pix_mp.pixelformat = fourcc
+        ask(device, "S_FMT frames NM12", S_FMT, wanted)
+
+    free = list(range(allocate_output(source, output_size)))
+    submitted, retired = {}, set()
 
     def feed(number):
         index = free.pop()
         source.maps[index][0][:len(units[number])] = units[number]
         source.queue(index, [len(units[number])], stamp=number)
+        submitted[index] = number
 
-    feed(0)
+    def retire(done):
+        index = done[0].index
+        if options.check_output:
+            if index not in submitted:
+                raise SystemExit(f"unexpected OUTPUT buffer {index}")
+            stamp = submitted.pop(index)
+            if stamp is not None:
+                if done[0].flags & BUF_FLAG_ERROR or done[0].timestamp.sec != stamp:
+                    raise SystemExit(f"OUTPUT buffer {index}: error or changed timestamp {stamp}")
+                retired.add(stamp)
+        free.append(index)
+
+    if options.early_stop and (phase_end < 2 or options.changes):
+        parser.error("--early-stop needs at least two pictures at a fixed size")
+    fed = 0
+    if not chromium:
+        feed(0)
+        fed = 1
     source.stream(True)
+    stopped = False
+    if options.early_stop:
+        ask(device, "DECODER_CMD STOP before subscription", DECODER_CMD, DecoderCommand(cmd=STOP))
     say("the first picture is queued and the input queue runs: asking for the format")
 
-    found = Format(type=CAPTURE)
-    began = time.monotonic()
-    while True:                         # the driver answers "try again" while it parses
-        try:
-            fcntl.ioctl(device, G_FMT, found)
-            break
-        except OSError as error:
-            if error.errno != 11 or time.monotonic() - began > 5:
-                say(f"G_FMT frames: FAILED, {error.strerror} (errno {error.errno})")
-                return 1
-            time.sleep(0.05)
-    picture = found.fmt.pix_mp
-    sizes = [picture.plane_fmt[plane].sizeimage for plane in range(picture.num_planes)]
-    say(f"G_FMT frames: {picture.width}x{picture.height} "
-        f"{picture.pixelformat.to_bytes(4, 'little').decode()} planes {sizes} "
-        f"stride {picture.plane_fmt[0].bytesperline}")
-    # The buffer may have more rows than the picture: the compose rectangle
-    # says where the picture is.
-    inside = Selection(type=frames.kind, target=SEL_TGT_COMPOSE)
-    ask(device, "G_SELECTION compose", G_SELECTION, inside)
-    say(f"the picture inside: {inside.r.width}x{inside.r.height} at {inside.r.left},{inside.r.top}")
-    stride, rows = picture.plane_fmt[0].bytesperline, inside.r.top + inside.r.height
-    needed = Control(id=MIN_BUFFERS_FOR_CAPTURE)
-    ask(device, "G_CTRL MIN_BUFFERS_FOR_CAPTURE", G_CTRL, needed)
-    say(f"the decoder wants at least {needed.value} frame buffers")
-
-    count = frames.allocate(needed.value + EXTRA_FRAME_BUFFERS, sizes)
-    if frames.memory == "mmap":
-        say(f"EXPBUF frames: a dma-buf of {frames.export(0, 0)} bytes for the first luma plane")
-    for index in range(count):
-        frames.queue(index)
-    frames.stream(True)
-
-    # With buffers of the driver's own, an empty one after the last picture
-    # asks for the frames still inside, and an empty frame says they are out.
-    drains = options.memory == "mmap"
-    fed, out, stamps, checks, drained = 1, 0, [], set(), False
-    began = last = time.monotonic()
     poller = select.poll()
-    poller.register(device, select.POLLIN | select.POLLOUT | select.POLLERR)
+    if options.stateful:
+        subscription = Subscription(type=SOURCE_CHANGE)
+        ask(device, "SUBSCRIBE_EVENT SOURCE_CHANGE", SUBSCRIBE_EVENT, subscription)
+        if options.early_stop:
+            ask(device, "DECODER_CMD STOP before CAPTURE", DECODER_CMD, DecoderCommand(cmd=STOP))
+        if chromium:
+            feed(0)
+            fed = 1
+        if options.seek_before_event:
+            poller.register(device, select.POLLPRI)
+            if not any(mask & select.POLLPRI for _, mask in poller.poll(5000)):
+                raise SystemExit("no parsed header before seek")
+            if capture_minimum(device) <= 0:
+                raise SystemExit("no parsed header before seek")
+            source.stream(False)
+            if list(events(device)):
+                raise SystemExit("old SOURCE_CHANGE survived OUTPUT stop")
+            free = list(range(len(source.maps)))
+            submitted.clear()
+            source.stream(True)
+            feed(0)
+            say("OUTPUT restarted with the same format and allocation; checking decoded pictures")
+        if options.event_lifecycle:
+            ask(device, "duplicate SOURCE_CHANGE subscription", SUBSCRIBE_EVENT, subscription)
+            poller.register(device, select.POLLPRI)
+            if not poller.poll(5000):
+                raise SystemExit("no initial SOURCE_CHANGE before unsubscribe")
+            ask(device, "unsubscribe before reading initial event", UNSUBSCRIBE_EVENT, Subscription())
+            ask(device, "subscribe before reading initial event", SUBSCRIBE_EVENT, subscription)
+            deadline = time.monotonic() + 5
+            first = list(events(device))
+            while not first and time.monotonic() < deadline:
+                time.sleep(0.01)
+                first = list(events(device))
+            if first != [SOURCE_CHANGE]:
+                raise SystemExit("direct DQEVENT did not return exactly one initial change")
+            ask(device, "UNSUBSCRIBE_EVENT ALL", UNSUBSCRIBE_EVENT, Subscription())
+            ask(device, "subscribe after removal", SUBSCRIBE_EVENT, subscription)
+            if list(events(device)):
+                raise SystemExit("new subscription replayed the initial event")
+        else:
+            poller.register(device, select.POLLPRI)
+            if not poller.poll(5000) or list(events(device)) != [SOURCE_CHANGE]:
+                raise SystemExit("Expected one initial SOURCE_CHANGE from the decoder")
+        if chromium:
+            frames.probe()
+        else:
+            ask(device, "G_FMT after SOURCE_CHANGE", G_FMT, Format(type=CAPTURE))
+
+    def configure_capture():
+        if chromium or options.hold_destination:
+            return configure_frames(frames, fourcc, options.extra_capture,
+                                    chromium=chromium, exact_count=options.hold_destination)
+        return configure_frames(frames, fourcc if options.stateful else None, options.extra_capture)
+
+    picture, inside = configure_capture()
+    destination_held = False
+    retained_fd = None
+    exported_frames = set()
+
+    drains = options.stateful or options.memory == "mmap"
+    stamps, y_checks, uv_checks = [], set(), set()
+    sizes = [f"{inside.width}x{inside.height}"]
+    drained = False
+    pending_events = []
+    changes = 0
+    awaiting_change = False
+    reference = open(options.reference, "rb") if options.reference else None
+    began = last = time.monotonic()
+    feed_until = phase_end - bool(options.ready)
+    poller.register(device, select.POLLIN | select.POLLOUT | select.POLLPRI)
     while time.monotonic() - last < QUIET_S:
-        poller.poll(200)
+        ready = poller.poll(200)
+        if options.stateful:
+            if any(mask & select.POLLERR and not mask & (select.POLLIN | select.POLLPRI)
+                   for _, mask in ready):
+                frames.census()
+                raise SystemExit("decoder reported POLLERR; close and reopen")
+            pending_events.extend(events(device))
         done = source.dequeue()
         if done:
-            free.append(done[0].index)
-        while free and fed < len(units):
+            retire(done)
+        while free and fed < feed_until:
             feed(fed)
             fed += 1
-        if free and fed == len(units) and drains:
-            source.queue(free.pop(), [0], stamp=fed)
-            fed += 1
-            say("all pictures are in: an empty buffer queued to end the stream")
+        if fed == phase_end and drains and not stopped and changes == options.changes:
+            if options.stateful and not options.empty_stop:
+                ask(device, "DECODER_CMD STOP", DECODER_CMD, DecoderCommand(cmd=STOP))
+                stopped = True
+            elif free:
+                index = free.pop()
+                source.queue(index, [0], stamp=fed)
+                submitted[index] = None
+                say("all pictures are in: an empty buffer queued to end the stream")
+                stopped = True
         done = frames.dequeue()
         if not done:
+            if SOURCE_CHANGE not in pending_events:
+                continue
+            if options.unsubscribe_during_change:
+                ask(device, "UNSUBSCRIBE_EVENT ALL during change", UNSUBSCRIBE_EVENT, Subscription())
+            if options.check_change_order:
+                expect_error(device, "G_FMT with old CAPTURE", G_FMT,
+                             Format(type=CAPTURE), errno.EBUSY)
+                expect_error(device, "G_SELECTION with old CAPTURE", G_SELECTION,
+                             Selection(type=CAPTURE, target=SEL_TGT_COMPOSE), errno.EBUSY)
+                expect_error(device, "START with old CAPTURE", DECODER_CMD,
+                             DecoderCommand(cmd=START), errno.EBUSY)
+            frames.census()
+            if chromium:
+                frames.probe(active=True)
+            frames.stream(False)
+            if options.check_change_order:
+                other = Format(type=CAPTURE)
+                other.fmt.pix_mp.pixelformat = NV12M if fourcc == NV12 else NV12
+                expect_error(device, "S_FMT with old CAPTURE allocated", S_FMT, other, errno.EBUSY)
+            frames.release()
+            if options.reject_change:
+                expect_error(device, "REQBUFS with unsupported change", REQBUFS,
+                             RequestBuffers(count=1, type=CAPTURE, memory=MEMORY[frames.memory]),
+                             errno.EOPNOTSUPP)
+                expect_error(device, "G_FMT for unsupported change", G_FMT,
+                             Format(type=CAPTURE), errno.EOPNOTSUPP)
+                source.stream(False)
+                os.close(device)
+                say("unsupported change refused after releasing old CAPTURE")
+                return 0
+            if options.check_change_order:
+                expect_error(device, "REQBUFS before confirming new format", REQBUFS,
+                             RequestBuffers(count=1, type=CAPTURE, memory=MEMORY[frames.memory]),
+                             errno.EAGAIN)
+            if options.unsubscribe_during_change:
+                ask(device, "subscribe with change still pending", SUBSCRIBE_EVENT, subscription)
+                if list(events(device)) != [SOURCE_CHANGE]:
+                    raise SystemExit("new subscription did not report the outstanding change once")
+            if not chromium:
+                ask(device, "G_FMT after releasing CAPTURE", G_FMT, Format(type=CAPTURE))
+            if options.hold_destination and not destination_held:
+                raise SystemExit("no destination was held at the change")
+            picture, inside = configure_capture()
+            exported_frames.clear()
+            pending_events.remove(SOURCE_CHANGE)
+            sizes.append(f"{inside.width}x{inside.height}")
+            changes += 1
+            awaiting_change = False
+            last = time.monotonic()
+            say(f"CAPTURE newly allocated after source change {changes}")
             continue
-        buffer, used = done
+
+        buffer, payload = done
         last = time.monotonic()
-        if used[0]:
-            luma = frames.maps[buffer.index][0][:stride * rows]
-            checks.add(zlib.crc32(luma))
+        if buffer.flags & BUF_FLAG_ERROR:
+            if options.stateful and (not payload[0].bytesused or options.reject_change):
+                awaiting_change = True
+                continue
+            raise SystemExit("CAPTURE returned a picture marked ERROR")
+        if options.stateful and not payload[0].bytesused and not buffer.flags & BUF_FLAG_LAST:
+            awaiting_change = True
+            continue
+        if payload[0].bytesused:
+            if chromium and frames.memory == "mmap" and buffer.index not in exported_frames:
+                for plane in range(len(payload)):
+                    if frames.export(buffer.index, plane) < picture.plane_fmt[plane].sizeimage:
+                        raise SystemExit(f"EXPBUF plane {plane} is smaller than sizeimage")
+                exported_frames.add(buffer.index)
+            index = len(stamps)
+            if measurement:
+                log, descriptors = measurement
+                if index == 0:
+                    if not import_layout:
+                        for slot in range(len(frames.maps)):
+                            fd = frames.export_fd(slot, 0)
+                            descriptors.callback(os.close, fd)
+                            exports.append((fd,))
+                    report_layout(log, frames, inside, buffer.index, payload, exports)
+                fd, = exports[buffer.index]
+                ask(fd, "DMA_BUF_SYNC READ START", DMA_BUF_SYNC, c_uint64(DMA_BUF_SYNC_READ))
+                try:
+                    y, uv = visible_planes(picture, inside, frames.maps[buffer.index], payload)
+                finally:
+                    ask(fd, "DMA_BUF_SYNC READ END", DMA_BUF_SYNC,
+                        c_uint64(DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END))
+            else:
+                y, uv = visible_planes(picture, inside, frames.maps[buffer.index], payload)
+            if options.retain_external and index == 0:
+                retained_fd = os.dup(frames.fds[buffer.index][0])
+                say("holding one original DMABUF reference through the next Initialize")
+            elif retained_fd is not None and index >= first_phase_end:
+                os.fstat(retained_fd)
+                os.close(retained_fd)
+                retained_fd = None
+                say("first picture of the new allocation decoded while the old DMABUF was still held")
+            y_checks.add(zlib.crc32(y))
+            uv_checks.add(zlib.crc32(uv))
             stamps.append(buffer.timestamp.sec)
-            if options.save and out == int(options.save[0]):
-                with open(options.save[1], "wb") as file:
-                    file.write(luma)
-                    file.write(frames.maps[buffer.index][1][:len(luma) // 2])
-                say(f"frame {out} saved: stride {stride}, height {rows}")
-            out += 1
-        elif fed > len(units):
-            drained = True
-            marked = "marked as the last one" if buffer.flags & BUF_FLAG_LAST else "NOT marked as the last one"
-            say(f"an empty frame came back, {marked}: the stream has ended")
+            if index == 0 and options.ready:
+                with open(options.ready, "x"):
+                    pass
+                while not os.path.exists(options.peer):
+                    time.sleep(0.01)
+                feed_until = phase_end
+                last = time.monotonic()
+                say("peer checkpoint passed; final coded picture was held back")
+            if reference:
+                check_reference(reference, y, uv, index)
+            if options.save and index == int(options.save[0]):
+                with open(options.save[1], "xb") as file:
+                    file.write(y)
+                    file.write(uv)
+                say(f"frame {index} saved: visible NV12 {sizes[-1]}")
+        if options.stateful and buffer.flags & BUF_FLAG_LAST:
+            if not stopped or awaiting_change or pending_events:
+                raise SystemExit("unexpected drain LAST")
+            check_timestamps(stamps, phase_end)
+            if not chromium:
+                require_epipe(frames)
+            if options.check_output:
+                while (output := source.dequeue()):
+                    retire(output)
+                if retired != set(range(phase_end)) or any(
+                        stamp is None or stamp < phase_end for stamp in submitted.values()):
+                    raise SystemExit("not all OUTPUT buffers before STOP were returned")
+            if chromium:
+                ask(device, "DECODER_CMD START after Chromium LAST", DECODER_CMD, DecoderCommand(cmd=START))
+            if phase_end == len(units):
+                drained = True
+                break
+            if options.chromium in ("reinitialize", "reset"):
+                frames.census()
+                poller.unregister(device)
+                if options.chromium == "reset":
+                    source.destroy()
+                    frames.destroy()
+                    os.close(device)
+                    device, source, frames = open_decoder()
+                    source.probe()
+                else:
+                    source.stream(False)
+                    frames.stream(False)
+                    replacement = Queue(device, OUTPUT, options.memory)
+                    # New queue's probe precedes the old queue's destruction.
+                    replacement.probe(replacing=True)
+                    source.release()
+                    source = replacement
+                free = list(range(allocate_output(source, configure_output(source))))
+                source.stream(True)
+                ask(device, "SUBSCRIBE_EVENT after Chromium restart", SUBSCRIBE_EVENT, subscription)
+                feed(fed)
+                fed += 1
+                if options.short_restart:
+                    ask(device, "DECODER_CMD STOP with stopped old CAPTURE", DECODER_CMD,
+                        DecoderCommand(cmd=STOP))
+                poller.register(device, select.POLLPRI)
+                if not poller.poll(5000) or list(events(device)) != [SOURCE_CHANGE]:
+                    raise SystemExit("no fresh SOURCE_CHANGE after Chromium restart")
+                if options.chromium == "reinitialize":
+                    replacement = Queue(device, CAPTURE, frames.memory)
+                    replacement.probe(replacing=True)
+                    frames.release()
+                    frames = replacement
+                else:
+                    frames.probe()
+                picture, inside = configure_capture()
+                exported_frames.clear()
+                poller.register(device, select.POLLIN | select.POLLOUT | select.POLLPRI)
+                last = time.monotonic()
+            elif options.restart_capture:
+                frames.stream(False)
+                for index in range(len(frames.maps)):
+                    frames.queue(index)
+                frames.stream(True)
+            else:
+                ask(device, "DECODER_CMD START after LAST", DECODER_CMD, DecoderCommand(cmd=START))
+                frames.queue(buffer.index)
+            phase_end = feed_until = len(units)
+            stopped = options.short_restart
+            say("feeding a second stream on the decoder")
+            continue
+        if not options.stateful and stopped and not payload[0].bytesused:
+            drained = bool(buffer.flags & BUF_FLAG_LAST)
+            say(f"an empty frame came back: LAST={drained}")
             break
-        frames.queue(buffer.index)
+        if options.hold_destination and not destination_held:
+            destination_held = True
+            say(f"holding CAPTURE destination {buffer.index} until old allocation is released")
+            continue
+        if frames.queue(buffer.index, allow=(errno.EBUSY,) if options.changes else ()):
+            awaiting_change = True
     took = last - began
+    out = len(stamps)
     say(f"{min(fed, len(units))} pictures in, {out} frames out in {took:.2f} s"
         + (f" ({out / took:.0f} frames per second)" if took > 0 else ""))
-    say(f"{len(checks)} different frames by checksum; timestamps come back "
+    say(f"{len(y_checks)} different luma and {len(uv_checks)} different chroma checksums; timestamps come back "
         f"{'in the order they went in' if stamps == sorted(stamps) else 'reordered'}, "
         f"{len(set(stamps))} distinct, from {min(stamps, default='-')} to {max(stamps, default='-')}")
     say(f"the first timestamps, as they came back: {stamps[:16]}")
-    twice = sorted({stamp for stamp in stamps if stamps.count(stamp) > 1})
-    never = sorted(set(range(len(units))) - set(stamps))
-    if twice or never:
-        say(f"timestamps that came back twice: {twice[:10]}; never: {never[:10]}")
-    source.stream(False)
-    frames.stream(False)
+    check_timestamps(stamps, len(units))
+    if options.sizes and sizes != options.sizes:
+        raise SystemExit(f"Expected visible sizes {options.sizes}, got {sizes}")
+    if awaiting_change or pending_events:
+        raise SystemExit(f"unacknowledged source change: {pending_events}")
+    if reference:
+        if reference.read(1):
+            raise SystemExit("expected more frames from the raw NV12 reference")
+        reference.close()
+    frames.census()
+    if retained_fd is not None:
+        os.close(retained_fd)
+        raise SystemExit("no picture after reinitialization with the held DMABUF")
+    if chromium:
+        order = (source, frames) if options.chromium == "output-first" else (frames, source)
+        for queue in order:
+            queue.destroy()
+    elif options.stateful:
+        frames.stream(False)
+        source.stream(False)
+    else:
+        source.stream(False)
+        frames.stream(False)
     os.close(device)
-    return 0 if out and drained == drains and not twice else 1
+    if measurement:
+        source.unmap()
+        frames.unmap()
+    if options.closed:
+        say(f"device closed at {time.monotonic():.6f}")
+        Path(options.closed).touch(exist_ok=False)
+    say(f"{out} frames verified, {changes} source changes, LAST={drained}")
+    return 0 if drained == drains and changes == options.changes else 1
 
 
 if __name__ == "__main__":

@@ -31,6 +31,8 @@ _Static_assert(sizeof(struct cpif_security) == 16, "CP security ABI");
 #define CPIF_START_CP_BOOTLOADER _IOW(CPIF_MAGIC, 0x22, uint32_t)
 #define CPIF_COMPLETE_NORMAL_BOOTUP _IO(CPIF_MAGIC, 0x23)
 #define CPIF_GET_CP_STATUS _IO(CPIF_MAGIC, 0x27)
+#define CPIF_GET_TIME_AFTER_RESET _IOR(CPIF_MAGIC, 0x28, int64_t)
+#define CPIF_GET_VERSION _IOR(CPIF_MAGIC, 0x56, char[20])
 #define CPIF_LOAD_CP_IMAGE _IOW(CPIF_MAGIC, 0x40, struct cpif_image)
 #define CPIF_REQ_SECURITY _IOW(CPIF_MAGIC, 0x53, struct cpif_security)
 

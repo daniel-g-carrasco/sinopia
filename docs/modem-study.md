@@ -441,41 +441,17 @@ test "$(wc -l < /proc/swaps)" -eq 1
 test ! -L /run/sinopia-cpboot
 test -x /run/sinopia-cpboot
 test "$(cat /sys/devices/platform/cpif/modem_state)" = OFFLINE
-efs=$(readlink -e /dev/by-name/efs)
-test -b "$efs"
-test "$(blockdev --getro "$efs")" = 1
-efs_id=$(lsblk -dnro MAJ:MIN "$efs")
-test -n "$efs_id"
-findmnt -rn -o MAJ:MIN | awk -v id="$efs_id" '$1 == id { mounted=1 } END { exit mounted }'
-meta=$(LC_ALL=C dumpe2fs -h "$efs" | grep -E '^Filesystem (state|features):')
-grep -Eq '^Filesystem state:[[:space:]]+clean$' <<<"$meta"
-if grep -qw needs_recovery <<<"$meta"; then exit 1; fi
-
+kit=/run/sinopia-radio-kit_R09
+(cd "$kit" && sha256sum -c SHA256SUMS)
 mount -t tmpfs -o noswap,nodev,nosuid,noexec,mode=0700,size=96M tmpfs /mnt
-mkdir /mnt/source
-mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$efs" /mnt/source
-test "$(findmnt -rn -M /mnt/source -o FSTYPE)" = ext4
-mount_options=$(findmnt -rn -M /mnt/source -o OPTIONS)
-grep -Eq '(^|,)ro(,|$)' <<<"$mount_options"
-grep -Eq '(^|,)(noload|norecovery)(,|$)' <<<"$mount_options"
-nv=/mnt/source/nv_data.bin
-test -f "$nv"
-test ! -L "$nv"
-test "$(stat -c %s "$nv")" -eq 1048576
-install -m 0400 "$nv" /mnt/nv.bin
-umount /mnt/source
-
-test -b /dev/by-name/radio_a
-head -c 74068432 /dev/by-name/radio_a > /mnt/radio.bin
-printf '%s  %s\n' a96c57444e15017dec7a4214f171e09407fcc6c948dcfa16dccf1c3e6c6175fd \
-    /mnt/radio.bin | sha256sum -c -
-chmod 0400 /mnt/radio.bin
+sh "$kit/modem/android-root.sh" inputs /mnt
 }
 ```
 
-This reads only the package-length prefix of the potentially padded radio partition.
-A missing, damaged or unexpected input ends the test. The NV size is a prerequisite
-for this package. The contents and checksum remain unchecked.
+The same helper stages EFS and the radio image in trial 6. Here it copies only NV
+from EFS and checks its size. It checks the SHA-256 of the package-length prefix
+of the potentially padded radio partition. A missing, damaged or unexpected input
+ends the test.
 
 ### 4. Prove confinement before power-on
 
@@ -631,9 +607,19 @@ service changes reception.
 
 ### 6. Radio services, still without a SIM
 
-**Stopped on the laptop, before granting any CP devices.** Stock Android 15 init
-does not reach its property service in the test root. This is the procedure and the
-point where it stops on AYH3.
+On 30 December 2026 the coordinator verified `prepare`, `init` and
+`binder` natively on Sinopia. R04 stopped on chmod after changing the
+owner of the radio directories. R05 passed that step, but the property
+area was inaccessible to the workers. R06 fixed the property mask and its
+Bionic preflight passed. The two stock configuration helpers and rild then
+crashed at the same CFI check in libdl. R07 corrects the linker configuration.
+The R07 device-free run reached the expected absent-CPIF checkpoint on the
+tablet: both helpers exited 0 and rild exited 255 after `Modem boot failure`.
+The coordinator confirmed that R08 passed through `services` with the CP
+OFFLINE. Its hold announcement reached the terminal after teardown. The
+coordinator skipped the R08 cold start. R09 adds a live marker, checks the
+image table before allowing CBD and checks registration at two points.
+R09 has only been tested on the laptop.
 
 1. On the laptop, take the `system/` subtree from the extracted `system_a` and use
    the existing extracted vendor. Unpack only the Bionic runtime and i18n APEX
@@ -675,7 +661,7 @@ point where it stops on AYH3.
 
    | Check | Requirement before the tablet | Observed on the laptop |
    |---|---|---|
-   | Bionic `linker64 --list` | All dependencies resolve | Exit 0. CBD 11, rild 38, `secril_config_svc` 15, dynamically loaded `libsec-ril.so` 55, servicemanager 21 and `service` 15. The RIL library needs i18n via `libsqlite.so`. This checks linkage in the trial root and leaves runtime loading paths to be tested. |
+   | Bionic `linker64 --list` | All dependencies resolve; each shared library has one instance | R07 exit 0. CBD 11, rild 38, `secril_config_svc` 15, dynamically loaded `libsec-ril.so` 56, servicemanager 21 and `service` 15. The RIL library needs i18n via `libsqlite.so`. The audit permits the system and vendor Binder implementations in the `libsec-ril.so` closure because those are separate ABIs. |
    | `setprop` and `getprop` | A write is visible to a second process | Stock init entered second stage, failed to label the property area and exited with status 6. The test property write returned 1 and the read had no value. |
    | `service list` in the same binderfs | A running private servicemanager answers the client | Native Binder returned protocol 8. Under QEMU user emulation, stock servicemanager got `ENOTTY` from `BINDER_VERSION` and the client timed out (124). This test did not reach servicemanager's SELinux access checks. |
 
@@ -688,50 +674,326 @@ point where it stops on AYH3.
    guest before choosing a service manager for the trial. [Android 15 init][secondstage],
    [Bionic property area][propinit] and [servicemanager access checks][smaccess].
 
-3. Stop at a failed gate. There is no tablet launch command for this revision.
-   The coordinator can repeat the baseline on a cold boot with no SIM or active
-   profile by running [trial 1](#1-check-what-survived-handover) and then
-   [the three scans in trial 2](#2-establish-the-baseline). Expect OFFLINE, EFS
-   read-only and three valid scans in the same position as before. Stop if the
-   state or input differs. Report only the country and band counts.
+#### Device-free native follow-up
 
-For the next implementation, map `system_a` from Linux using the existing
-[super parser](../sonda/super.sh) and a read-only device-mapper table. This keeps the
-change out of the boot probe and can remove the mapping after leaving the private
-mount namespace. Reuse the EFS checks in [trial 3](#3-prepare-the-two-read-only-inputs)
-for both NV-only and full-tree copies. Unmount the real EFS immediately after copying.
-Both guest EFS paths must see one writable RAM copy. Give CBD the verified radio
-prefix as an ordinary RAM file. Keep the real partition aliases, disks and
-device mapper outside the guest.
+In the native tablet probes on 30 December, init created the property area and 345 properties before failing to mount
+`/apex` without capabilities. The stock manager reached its access check
+with a writable selinuxfs view and no loaded policy. Its own registration
+failed there. The native follow-up exercises those two gates inside a private
+root with no CP devices. On the first native run of the kit, the i18n payload
+exceeded the original size limit. After the coordinator raised that limit,
+the read-only mapping and linker checks passed. Init created both property
+sockets. Its in-process property updates were refused and its return to the
+bootstrap mount namespace failed. R02 passed the namespace setup, parsed the
+trial rc and reached `SetKptrRestrict`. It stopped when that action tried to
+write into the read-only proc tree. With R03 the coordinator then observed
+`six linker checks OK`, `late-init`, the property round trip, the persistent
+file in tmpfs, `Found 1 services:` and complete cleanup.
 
-Keep CBD as the sole CP owner. The first device allowlist to review is
-`umts_boot0` for CBD and `umts_boot0`, `umts_ipc0`, `umts_ipc1` and
-`umts_rfs0` for the radio library. The second formatted channel corresponds to
-the stock two-slot configuration. Check actual device and ioctl use on the
-target before granting it. Keep dump devices and the host's power controls
-outside the root. The supervisor must stop all services on failure, including
-an attempted internal retry. AYH3's `init.baseband.rc` selects the CBD boot
-arguments. `vendor.samsung.rild.rc` requests broad capabilities and restarts CBD
-on rild restart. Leave those grants and actions out. `init.vendor.rilcommon.rc`
-runs `secril_config_svc` once for SIM settings and once for network settings.
-Those two actions have only been checked for linkage. Whether network setup is
-needed for this no-SIM trial is still open.
-
-Once those gates pass, require sysfs ONLINE, `vendor.cbd.boot_done=1`,
-IRadioConfig/default and all six slot1 services before repeating the three
-scans. Compare the same channel counts from trial 2. Look for kernel events
-`PHONE_START` and `INIT_END`. Stop on loss of ONLINE, `CP_CRASH_EXIT`, a reset,
-watchdog, NV rebuild, service failure or timeout. Keep any collected logs in tmpfs on the tablet. Use only matches and counts on
-the console. The kernel watch below prints event names.
+1. With the SIM removed, copy `sinopia-radio-kit_R09.tar.gz` to `/run` on the
+tablet, verify its SHA-256 against the R09 record, then run these lines as
+root. Keep the same shell and namespace through cleanup. Stop at the first
+failure. Before `services`, EFS must already be block-read-only and clean,
+with swap inactive. `services` uses its own EFS copy and never supplies CPIF
+nodes or the radio image.
 
 ```sh
-dmesg --follow-new | grep --line-buffered -Ei \
-    'PHONE_START|PIF_INIT_DONE|INIT_END|CP_CRASH_EXIT|cpif.*(reset|watchdog|NV_REBUILDING)' \
-    | grep --line-buffered -Eio 'PHONE_START|PIF_INIT_DONE|INIT_END|CP_CRASH_EXIT|reset|watchdog|NV_REBUILDING'
+test ! -e /run/sinopia-radio-kit_R09 && tar -xzf /run/sinopia-radio-kit_R09.tar.gz -C /run
+unshare --mount --propagation private /bin/sh
+kit=/run/sinopia-radio-kit_R09
+(cd "$kit" && sha256sum -c SHA256SUMS)
+export SINOPIA_KEEP=1
+trap 'sh "$kit/modem/android-root.sh" clean' EXIT
+sh "$kit/modem/android-root.sh" prepare "$kit/android-selinux.so"
+sh "$kit/modem/android-root.sh" init
+sh "$kit/modem/android-root.sh" binder
+sh "$kit/modem/android-root.sh" services
 ```
 
-After a completed trial or failure, stop the private supervisor and discard its RAM
-state. Use a fresh cold boot for a further CP run.
+For the bridge probe, replace each of the last two commands with a call
+to the function below. Run the whole function in the setup shell. It keeps
+the same mount namespace, waits for a new marker, bounds the probe and
+checks both exit codes. A stage can only run once per preparation.
+`SINOPIA_HOLD` accepts 0 to 120 decimal seconds, defaults to 0 and is
+ignored by `radio`. The guest renames `holding` to `held` when the wait ends.
+
+```sh
+probe_stage() {
+    stage=$1
+    marker=/run/sinopia-radio/$stage/report/holding
+    test ! -e "/run/sinopia-radio/$stage" || return 1
+    SINOPIA_HOLD=60 sh "$kit/modem/android-root.sh" "$stage" &
+    child=$!
+    probe_status=1
+    for tick in $(seq 1 400); do
+        if test -f "$marker"; then
+            if timeout -k 1 10 /run/s10fe-telephony/delivery_R01/binder-probe \
+                --list /run/sinopia-radio/binderfs/binder; then probe_status=0; fi
+            break
+        fi
+        kill -0 "$child" 2>/dev/null || break
+        sleep 0.2
+    done
+    wait "$child" && test "$probe_status" = 0
+}
+probe_stage binder
+probe_stage services
+```
+
+Run each stage only after the previous one succeeds. Stop and record the
+printed lines on the first failure. The runtime keeps the following gates.
+
+| Stage | Expected |
+|---|---|
+| `prepare` | Read-only `system_a` through the common super parser, two read-only ext4 APEX payloads and six successful linker and library checks. The payload limit is 64 MiB per archive. AYH3 uses 7,766,016 bytes for runtime and 36,360,192 bytes for i18n. |
+| `init` | An isolated user namespace with effective and permitted `CAP_SYS_ADMIN`, `CAP_SYS_CHROOT` and `CAP_CHOWN`. Init's rc restores both APEX paths and linker configuration after its tmpfs mounts. The rc reaches `late-init`. A separate process writes and reads a normal property and verifies a persistent property in private tmpfs while init is alive. |
+| `binder` | A fresh instance of the same init setup, plus one node from a private binderfs. Stock servicemanager registers `manager` and `service list` reports at least one service. |
+| `services` | Manager still responds. Expect `radio Bionic socket and library mappings: OK` and `radio identity, sockets, Bionic properties and logging: OK`. Then both configuration helpers and rild start with zero CPIF nodes. Both helpers must succeed. After SimConfig, the CP, `ro.multisim.simslotcount` and `ro.vendor.multisim.simslotcount` must all report two slots. UID 1001 must also read `persist.radio.multisim.config=dsds` without any supervisor repair. The output shows worker states, the typed radio keys read as radio before and after the helpers, the radio service count and names, and error excerpts. rild exit 255 qualifies only when its log shows RIL_Init reached, then one of the stock absent-path signatures, then `Modem boot failure`. A closure before RIL_Init, a stall or another exit does not qualify. |
+| `clean` | Trial mounts and the device-mapper target are removed. Exit the shell to invoke cleanup. Run `sh "$kit/modem/android-root.sh" clean` in the same shell to clean explicitly. |
+
+The early rc restores the APEX mounts and linker configuration, then sets
+`ro.cold_boot_done=true` for the private device tree. There is no ueventd.
+The late rc loads persistent properties from the empty guest `/data`,
+waits for Android's ready property and signals readiness. The parent
+`/proc` is read-only. Its `/proc/sys` subtree is covered by ordinary
+tmpfs files for `kptr_restrict`, both mmap entropy settings and
+`core_pattern`. The kernel's sysctl files remain outside that view.
+The vendor policy-version file in the
+guest contains the last version before vendor init subcontexts. This keeps
+the unused vendor subcontext and its retry loop out of the trial. The property
+service's second socket uses Android GID 1000, which is mapped along with GID
+0. Init switches between its own mount namespaces. `setns(CLONE_NEWNS)`
+requires `CAP_SYS_CHROOT` and `CAP_SYS_ADMIN` in the caller's user namespace
+and `CAP_SYS_ADMIN` in the user namespace that owns the target. A native
+laptop test reproduced the refusal without `CAP_SYS_CHROOT` and succeeded
+with it. The filter permits only `CLONE_NEWNS` in `setns` and `unshare`.
+It rejects namespace flags passed to `clone` and denies `reboot` and
+`perf_event_open`. Bubblewrap remains PID 1 and reaps children. Init sees
+guest cgroups as unavailable and its perf probe handles denial without
+stopping boot. Snapuserd has no first-stage handoff. Keychord init has no
+service key combinations to register. [Android 15 security actions][securityactions],
+[Android 15 builtins][initbuiltins] and [Bubblewrap process model][bwrapnative].
+`CAP_SYS_BOOT` is outside the permitted capability set. No host property
+socket, power device or selinuxfs is mounted. [Linux setns rules][setnssys],
+[Linux user namespaces][userns] and [Linux reboot rules][rebootsys].
+
+Init starts with umask `022`. Bionic creates its property directories
+with mode `0711` and its mmap-backed files with mode `0444` under root
+ownership. This lets UID 1001 traverse the directories and read the files.
+The trial state and logs still use the host umask `077`. [Bionic property area implementation][proparea].
+
+Stock AYH3 init imports `selinux_check_access` and `getpeercon` through
+the dynamic linker. Its internal writes use the init context and synthetic
+PID 1. Its own socket connection is identified from kernel peer credentials.
+Internal init and verified root peers can write ordinary guest properties.
+Both paths deny `sys.powerctl` and `ctl.*`. Android still checks property
+types and its write-once rules. After the late rc loads persistent state,
+a socket write to `persist.*` can update
+`/data/property/persistent_properties`. The entire guest `/data` is backed
+by the trial's noswap tmpfs. Servicemanager allows the stock `manager` label and listing. The radio profile
+also admits the stock `hal_radio_service` label for AIDL lookup and permits only
+Binder UID 1001 to register it. The init shim admits ordinary property writes
+from that verified UID in the radio profile. The kernel's SELinux policy
+stays untouched. [Android property service][propservice]
+and [persistent store][persistentproperties].
+
+Raw logs go under `/run/sinopia-radio` on noswap tmpfs. On failure each
+stage prints the last 25 distinct lines from the init kernel-log sink and
+the stage log, with identifiers redacted. Guest setup commands report the
+failing command, exit code and its own error output. The preload records
+the signal, fault address, PC, LR and mapped-file offsets for fatal signals
+it catches. No core is needed. A signal such as SIGKILL cannot run the
+handler. To collect an additional host syscall trace, prefix the chosen
+stage with `SINOPIA_TRACE=1`, for example
+`SINOPIA_TRACE=1 sh "$kit/modem/android-root.sh" services`. Use that
+invocation in place of the ordinary one. The report lists each traced guest
+process killed by a signal, up to 30 recent non-trivial calls and distinct
+ENOENT, EACCES and EPERM events. The complete trace stays in tmpfs.
+[Linux signal safety][signalsafety] and [strace manual][straceman].
+
+With `SINOPIA_KEEP=1` the mounts
+and logs stay available until `clean` while the shell remains open.
+Without it a failed stage cleans up after printing its diagnostics. On the
+laptop stock init under QEMU user emulation still fails at the property
+area. A laptop-only fixture for the label, socket group and thread-count
+differences reached `late-init` and wrote the persistent test property.
+Native R03 provides the end-to-end property and Binder checks. On the laptop,
+R04 starts the native vendor executables under QEMU user emulation and captures
+their liblog output. Without a real property service or Binder in that probe,
+rild stopped after its startup messages and `SimConfig` reported missing
+`factory.prop`. `NetworkConfig` exited 0. The R06 laptop fixture reproduced
+the SIGSEGV with the old umask and verified Bionic `getprop` at UID 1001
+with the corrected mask. The stock logger completed with no logd, and
+its stderr output was captured when redirected. A deliberate AArch64
+fault reported PC and LR with offsets. The native laptop exercised the
+seccomp notification guard on ordinary harmless devices. QEMU user does
+not translate the required ARM64 seccomp operation.
+
+#### Linker namespaces and the first socket
+
+The coordinator's R06 fault was at `libdl.so+0x4144`, called from
+`libnetd_client.so+0x5b54`. AYH3 disassembly identifies the shadow read
+inside `__cfi_slowpath` and the return from the corresponding call.
+On the laptop, an AArch64 Bionic program in the vendor section, as UID
+1001, reproduced the same SIGSEGV on its first AF_UNIX datagram socket.
+The four vendor dependency lists and the reproducer showed two mappings
+each of `libc.so`, `libm.so` and `libdl.so` from the **same APEX files**.
+The `/system/lib64` entries for these names are symlinks to the runtime
+APEX. The old namespaces loaded the files independently, and only the
+first libdl received the CFI shadow from the linker.
+[Bionic linker initialization][linkercfi] and [Bionic CFI reader][libdlcfi].
+
+The AYH3 `linkerconfig` binary generated a `[vendor]` section on the
+partially reconstructed laptop root using the installed
+`/system/etc/linker.config.pb` and the two APEXes. The vendor section
+imports Bionic and `libbinder_ndk.so` through an explicit link to the
+system namespace. The trial follows the same sharing rule with a runtime
+namespace that owns the APEX copies and explicitly imports
+`libnetd_client.so` from the system side. The vendor search view points to
+the stock files and uses the system copy of the byte-identical
+`libc++.so`, plus `libbase`, `libcutils`, `libutils` and
+`libprocessgroup`. The ril library loaded with `RTLD_NOW` in that view
+on the laptop. Both Binder implementations stay isolated; the system
+`libbinder_ndk` uses the system Binder. The vendor Binder's dependencies
+include `libapexsupport.so`, resolved via the platform link.
+[Android linker namespaces][androidnamespaces] and [LinkerConfig inputs][linkerconfig].
+
+The vendor-section Bionic preflight uses a local AF_UNIX socket and checks
+the actual program's maps after creating it. It checks the three Bionic
+libraries, the C++ runtime and `libnetd_client.so` under UID 1001. Under
+QEMU, the socket succeeded with one mapping of each. The native tablet
+remains the test for private Binder and the complete Samsung RIL sequence.
+
+2. Review the `services` output and the radio scripts before the next step.
+   Services start in this order: Android init, stock `servicemanager`,
+   `secril_config_svc SimConfig`, `secril_config_svc NetworkConfig`, then
+   `/vendor/bin/hw/rild` with its stock empty argument list. The stock vendor
+   VINTF manifests and service labels are read-only and visible to the
+   AIDL manager. AYH3 declares the radio AIDL services there. The first
+   test supplies only `/dev/binder`. A failure that names a HIDL or vendor
+   Binder dependency is evidence for a subsequent change. The two
+   configuration helpers use the order in `init.vendor.rilcommon.rc`.
+   They can read `factory.prop` and `telephony.prop` from the RAM copy.
+   The radio stage creates a fresh copy from the original EFS.
+
+   Workers run as radio (UID/GID 1001) with zero capabilities. Binderfs
+   starts its node at `0600 root:root`. During the two application
+   stages the host gives the fresh node mode `0660 root:radio` and creates
+   both radio data directories as `0770 radio:radio` in the private tmpfs.
+   Bubblewrap creates searchable parent directories for the shared
+   runtime inputs. The launcher's access check runs after it drops to
+   radio and verifies the property socket, Binder and input file access.
+   Bionic `getprop` and `setprop` then round-trip a trial property as radio.
+   The native laptop test reproduced the old chmod error with the
+   production capability set and verified these permissions with binderfs.
+
+   Stock `liblog` normally sends text to `/dev/socket/logdw`. This root has no logd
+   process. The preflight tries Bionic logging with the default logger and
+   then requires the test message on stderr with the preload enabled.
+   The preload uses the Android logger setter. It writes to each worker's own file in the trial tmpfs, alongside
+   stdout and linker errors. `ANDROID_LOG_TAGS` controls severity.
+   [Android logging API][logapi].
+
+3. If the device-free checkpoint passes and review is complete, run the
+   following once with an OFFLINE modem, swap disabled and no other CP
+   loader or client running. Take the baseline from trial 2 first.
+
+   ```sh
+   sh "$kit/modem/android-root.sh" radio
+   ```
+
+   The original EFS must already be block-read-only and clean. It is
+   mounted `ro,noload` only to copy its entire directory tree with
+   metadata and then unmounted. The block flag is checked again. Both
+   guest EFS paths see the same writable noswap tmpfs copy: `/mnt/vendor/efs`
+   is the bind and `/efs` is a symlink to it. Stock mounts a separate
+   `sec_efs` at `/efs`; the trial deliberately does not read that partition
+   and points both names at the one disposable copy. The top-level
+   directory and the stock paths for `factory.prop`, `telephony.prop`, NV,
+   the temporary NV file and `mps_code.dat` (top level and `imei/`) are
+   prepared for UID 1001 in that copy. AYH3 ImeiManager reads up to three
+   bytes from the legacy path and stores a mirror at the vendor root.
+   If only a three-byte vendor mirror exists, R09 copies it to the missing
+   legacy path in RAM. Its freshness is unknown. The host reports the source
+   without printing contents. No file is invented when both are missing.
+   The launcher checks that UID 1001 can read the legacy file when present,
+   NV and both names of the image before starting CBD.
+   CBD sees the verified 74,068,432-byte RAM file at
+   `/dev/block/by-name/radio_a` and, as stock `init.baseband.rc` names it,
+   at `/dev/mbin0`. Both are read-only binds of that same verified file. No
+   disks, userdata, device-mapper control node, real partition aliases or
+   host `/sys/power` enter the guest.
+
+   The device list comes from `s5e8855-cp-s5338-sipc.dtsi`,
+   `link_device.c:rild_ready` and device paths in `libsec-ril.so`.
+
+   | Node | Purpose |
+   |---|---|
+   | `umts_boot0` | CBD cold start and status, also named in the RIL library. |
+   | `umts_ipc0` | Primary formatted channel. The driver requires it open for `rild_ready`. |
+   | `umts_ipc1` | Second formatted channel named by the RIL library. The kit verifies the two-slot board setting. |
+   | `umts_rfs0` | RIL file-system channel. The driver also requires it for `rild_ready`. |
+
+   Stock `init.baseband.rc` and `vendor.samsung.rild.rc` both declare
+   `class main`, so stock init starts CBD and rild together. CBD then polls
+   `vendor.cbd.rfs_check_done` about 50 times at 100 ms and boots with a
+   fallback when the flag never arrives. The RIL writes that flag only after
+   `Nv::Init` succeeds on the private NV copy. The trial keeps the same
+   dependency. It rejects a pre-existing ready flag and allows 30 seconds
+   on the uptime clock for a successful read of 1 and positive evidence
+   in rild's private log. AYH3 `InitNvOffset` must show row 4 (NV), row 5
+   (OFFSET), the OFFSET branch and `End Of TOC(15)` in order. A default
+   list, short read, wrong values or missing debug lines stop the trial.
+   Only the three private RIL log tags request debug priority during setup.
+   The supervisor never writes the ready flag. It rechecks the deadline,
+   stop marker and rild PID immediately before launching CBD.
+   For slot A the command from `init.baseband.rc` is
+   `cbd -d -t ss310 -P by-name/radio_a -bm -mm -B umts_boot0 -D umts_ramdump0 -n /mnt/vendor/efs -o s -o v -o m`.
+   The dump argument names an absent node. Dump paths are read-only and
+   the guest has no crash-dump helper. The supervisor starts each worker
+   once and omits the stock restart actions.
+
+   Seccomp admits read-only CPIF requests for all radio clients. Only
+   CBD can request actions through the broker, which takes a separate
+   descriptor for the verified boot node and requires OFFLINE at power-on.
+   It snapshots user arguments and buffers, permits one normal boot
+   sequence gated by stock security checks, and refuses retry, power-off,
+   reset, watchdog, panic and dump ioctls. The broker replies to the
+   notification with the exact driver result. The driver does the
+   firmware verification. [Seccomp filter][seccompfilter] and
+   [notification ABI][seccompnotify].
+
+4. Read the host CP state every five seconds and the process, property and
+   AIDL samples at 30 and 60 seconds. R09 requires at least 30 seconds
+   of observed ONLINE, a fresh ONLINE check, and both samples showing all
+   four workers alive, `vendor.cbd.boot_done=1`, IRadioConfig/default and
+   the data, messaging, modem, network, SIM and voice services for slot1.
+   A booted CP with zero services fails separately from an unconfirmed boot.
+   The report includes Android and Samsung radio names. With `SINOPIA_KEEP=1` the guest can stay up through the scans,
+   within 180 seconds of CBD startup and 240 seconds of sandbox launch.
+   Compare the three scans with trial 2. On loss of ONLINE, a crash,
+   NV rebuild, service failure or timeout, end the trial. A watcher
+   asks the supervisor to stop on unexpected CP states. This kernel
+   watch emits event names only.
+
+   ```sh
+   dmesg --follow-new | grep --line-buffered -Ei \
+       'PHONE_START|PIF_INIT_DONE|INIT_END|CP_CRASH_EXIT|cpif.*(reset|watchdog|NV_REBUILDING)' \
+       | grep --line-buffered -Eio 'PHONE_START|PIF_INIT_DONE|INIT_END|CP_CRASH_EXIT|reset|watchdog|NV_REBUILDING'
+   ```
+
+5. Stop rild first and CBD second, then read the CP state and verify that
+   the EFS block device is still read-only. Clean in the same shell.
+   The watcher has its own 240-second deadline. `stop` checks the supervisor
+   exit code, watcher result and CP state. It does not power down the CP.
+   If the supervisor has exited with an error, `clean` can still unmount
+   the trial. A stop timeout leaves the mounts in place.
+   Use a fresh cold boot for a further CP run.
+
+   ```sh
+   sh "$kit/modem/android-root.sh" stop
+   sh "$kit/modem/android-root.sh" clean
+   ```
 
 ### 7. Physical SIM and one data session
 
@@ -853,3 +1115,21 @@ are separate milestones. Leave messages, calls and profile changes out of this t
 [secondstage]: https://android.googlesource.com/platform/system/core/+/refs/tags/android-15.0.0_r1/init/init.cpp
 [propinit]: https://android.googlesource.com/platform/bionic/+/refs/tags/android-15.0.0_r1/libc/bionic/system_property_api.cpp
 [smaccess]: https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-15.0.0_r1/cmds/servicemanager/Access.cpp
+[userns]: https://man7.org/linux/man-pages/man7/user_namespaces.7.html
+[rebootsys]: https://man7.org/linux/man-pages/man2/reboot.2.html
+[setnssys]: https://man7.org/linux/man-pages/man2/setns.2.html
+[securityactions]: https://android.googlesource.com/platform/system/core/+/refs/tags/android-15.0.0_r1/init/security.cpp
+[initbuiltins]: https://android.googlesource.com/platform/system/core/+/refs/tags/android-15.0.0_r1/init/builtins.cpp
+[bwrapnative]: https://manpages.debian.org/unstable/bubblewrap/bwrap.1.en.html
+[propservice]: https://android.googlesource.com/platform/system/core/+/refs/tags/android-15.0.0_r1/init/property_service.cpp
+[persistentproperties]: https://android.googlesource.com/platform/system/core/+/refs/tags/android-15.0.0_r1/init/persistent_properties.cpp
+[logapi]: https://developer.android.com/ndk/reference/group/logging
+[seccompfilter]: https://docs.kernel.org/userspace-api/seccomp_filter.html
+[seccompnotify]: https://man7.org/linux/man-pages/man2/seccomp_unotify.2.html
+[proparea]: https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libc/system_properties/prop_area.cpp
+[signalsafety]: https://man7.org/linux/man-pages/man7/signal-safety.7.html
+[straceman]: https://man7.org/linux/man-pages/man1/strace.1.html
+[linkercfi]: https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/linker/linker_cfi.cpp
+[libdlcfi]: https://github.com/aosp-mirror/platform_bionic/blob/android-15.0.0_r1/libdl/libdl_cfi.cpp
+[androidnamespaces]: https://source.android.com/docs/core/architecture/partitions/linker-namespace
+[linkerconfig]: https://android.googlesource.com/platform/system/linkerconfig/+/refs/tags/android-15.0.0_r1/
