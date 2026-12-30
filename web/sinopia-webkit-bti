@@ -1,0 +1,105 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Takes the "branch target identification" mark off WebKitGTK's JavaScript library.
+
+The tablet's processor has BTI, and the kernel enforces it for every library
+that says it was built for it: an indirect call there must land on a "bti"
+instruction. A distribution that builds everything with
+-mbranch-protection=standard marks libjavascriptcoregtk too, but the
+interpreter inside it is hand-written assembly without those instructions
+(WebKit bug 245697): the first script of the first page ends the web process
+with SIGILL, in GNOME Web and in every program that shows a page with WebKitGTK.
+
+Distributions cure it by building WebKitGTK with -mbranch-protection=pac-ret,
+which leaves the mark out. This does the same to the library already
+installed: it clears the BTI bit of the GNU property note, one bit, in place.
+The loader then maps this one library without the check; every other library
+keeps it. A package update brings the mark back: run this again (the service
+does at every boot). It does nothing where there is nothing to do.
+
+Usage: sinopia-webkit-bti [--check] [library...]
+Without libraries: every libjavascriptcoregtk under /usr/lib64 and /usr/lib.
+--check only says what it finds, and ends with 1 if a library is marked.
+"""
+
+import glob
+import os
+import struct
+import sys
+
+EM_AARCH64 = 183
+PT_GNU_PROPERTY = 0x6474E553
+NT_GNU_PROPERTY_TYPE_0 = 5
+GNU_PROPERTY_AARCH64_FEATURE_1_AND = 0xC0000000
+FEATURE_1_BTI = 1
+LIBRARIES = ("/usr/lib64/libjavascriptcoregtk-*.so.*", "/usr/lib/libjavascriptcoregtk-*.so.*")
+
+
+def feature_word(file):
+    """Where in an open AArch64 ELF file the feature word of the property note is, and its value.
+
+    None for anything else: another machine, 32 bit, big endian, no such note.
+    """
+    file.seek(0)
+    header = file.read(64)
+    if len(header) < 64 or header[:6] != b"\x7fELF\x02\x01":
+        return None
+    if struct.unpack_from("<H", header, 18)[0] != EM_AARCH64:
+        return None
+    (ph_offset,) = struct.unpack_from("<Q", header, 32)
+    ph_size, ph_count = struct.unpack_from("<HH", header, 54)
+    for index in range(ph_count):
+        file.seek(ph_offset + index * ph_size)
+        kind, _flags, offset, _vaddr, _paddr, size = struct.unpack("<IIQQQQ", file.read(40))
+        if kind != PT_GNU_PROPERTY:
+            continue
+        file.seek(offset)
+        note = file.read(size)
+        name_size, desc_size, note_type = struct.unpack_from("<III", note, 0)
+        if note_type != NT_GNU_PROPERTY_TYPE_0 or note[12:12 + name_size] != b"GNU\0":
+            return None
+        at = 12 + (name_size + 3) // 4 * 4
+        end = at + desc_size
+        while at + 8 <= end:
+            prop, data_size = struct.unpack_from("<II", note, at)
+            if prop == GNU_PROPERTY_AARCH64_FEATURE_1_AND and data_size == 4:
+                return offset + at + 8, struct.unpack_from("<I", note, at + 8)[0]
+            at += 8 + (data_size + 7) // 8 * 8
+    return None
+
+
+def is_marked(path):
+    with open(path, "rb") as file:
+        found = feature_word(file)
+    return found is not None and bool(found[1] & FEATURE_1_BTI)
+
+
+def unmark(path):
+    """Clears the BTI bit. True if the file was changed."""
+    with open(path, "r+b") as file:
+        found = feature_word(file)
+        if found is None or not found[1] & FEATURE_1_BTI:
+            return False
+        file.seek(found[0])
+        file.write(struct.pack("<I", found[1] & ~FEATURE_1_BTI))
+    return True
+
+
+def main(arguments):
+    check = "--check" in arguments
+    paths = [argument for argument in arguments if argument != "--check"]
+    if not paths:
+        paths = sorted({os.path.realpath(path) for pattern in LIBRARIES for path in glob.glob(pattern)})
+    marked = 0
+    for path in paths:
+        if check:
+            state = "marked for BTI" if is_marked(path) else "not marked for BTI"
+            marked += state == "marked for BTI"
+        else:
+            state = "BTI mark cleared" if unmark(path) else "nothing to do"
+        print(f"sinopia-webkit-bti: {path}: {state}")
+    return 1 if marked else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

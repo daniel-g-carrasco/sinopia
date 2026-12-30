@@ -1,0 +1,225 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+power: sec_battery: the charge limit as the standard charge_control_end_threshold
+
+The driver stops charging at a level of choice, the way One UI's battery
+protection asks for, through an attribute of its own, batt_full_capacity.
+Desktops look for the kernel's standard one: UPower writes
+charge_control_end_threshold when GNOME's "Preserve Battery Health" is
+switched, and finds nothing here.
+
+Offer the same limit as POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+writable, 100 meaning none. When the battery is above the new limit the
+driver is also told to stop taking power from the charger until the level
+is down to it (the "HIGHSOC" word of batt_full_capacity), as One UI does.
+batt_full_capacity stays as it was; the two share one function.
+
+Held at the limit, the battery neither takes nor gives and the gauge reads
+a few milliamperes either way. UPower takes any negative current for a
+discharge and GNOME then shows weeks of time left with the charger plugged
+in. While the driver says "Not charging" with a charger plugged in, a
+current of 50 mA or less is told as none; a larger one, as when the charger
+is left unused to come down to a new limit, is told as it is.
+---
+diff -u -r a/exynos/device/mx/mx8855/drivers/battery/common/sb_full_soc.c b/exynos/device/mx/mx8855/drivers/battery/common/sb_full_soc.c
+--- a/exynos/device/mx/mx8855/drivers/battery/common/sb_full_soc.c
++++ b/exynos/device/mx/mx8855/drivers/battery/common/sb_full_soc.c
+@@ -322,6 +322,60 @@
+ 	return i;
+ }
+ 
++static bool apply_full_capacity(struct sec_battery_info *battery, int x, unsigned int full_cap_event)
++{
++	if ((get_full_capacity(battery->fs) == x) &&
++		(get_full_cap_event(battery->fs) == full_cap_event))
++		return false;
++
++	store_battery_log("FCAP:%d%%->%d%%,%s->%s",
++		get_full_capacity(battery->fs), x,
++		conv_full_cap_str(get_full_cap_event(battery->fs)), conv_full_cap_str(full_cap_event));
++
++	set_full_capacity(battery->fs, x);
++	set_full_cap_event(battery->fs, full_cap_event);
++
++	/* recov full cap */
++	sec_bat_recov_full_capacity(battery);
++
++	__pm_stay_awake(battery->monitor_ws);
++	queue_delayed_work(battery->monitor_wqueue, &battery->monitor_work, 0);
++
++	return true;
++}
++
++/*
++ * The limit as the standard charge_control_end_threshold: 100 for none, which
++ * batt_full_capacity also tells as 0.
++ */
++int sb_full_soc_get_end_threshold(struct sec_battery_info *battery)
++{
++	return is_full_capacity(battery->fs) ? get_full_capacity(battery->fs) : 100;
++}
++
++/*
++ * With the battery above the new limit, also stop taking power from the
++ * charger until the level is down to it ("HIGHSOC", as One UI asks when its
++ * protection is switched on): otherwise the battery would stay where it is
++ * for as long as the charger is plugged in.
++ */
++int sb_full_soc_set_end_threshold(struct sec_battery_info *battery, int percent)
++{
++	unsigned int full_cap_event = SB_FULL_CAP_EVENT_NONE;
++
++	if (percent < 1 || percent > 100)
++		return -EINVAL;
++
++	if (percent < 100 && battery->capacity > percent)
++		full_cap_event = SB_FULL_CAP_EVENT_HIGHSOC;
++
++	pr_info("%s: %s full cap(%d, %s)\n", __func__,
++		apply_full_capacity(battery, percent, full_cap_event) ? "set" : "same",
++		percent, conv_full_cap_str(full_cap_event));
++
++	return 0;
++}
++
+ static ssize_t sb_full_soc_store_attrs(struct device *dev,
+ 				struct device_attribute *attr,
+ 				const char *buf, size_t count)
+@@ -354,23 +408,7 @@
+ 				full_cap_event = conv_full_cap_event_value(cap_event);
+ 		}
+ 
+-		if ((get_full_capacity(battery->fs) != x) ||
+-			(get_full_cap_event(battery->fs) != full_cap_event)) {
+-			is_changed = true;
+-
+-			store_battery_log("FCAP:%d%%->%d%%,%s->%s",
+-				get_full_capacity(battery->fs), x,
+-				conv_full_cap_str(get_full_cap_event(battery->fs)), conv_full_cap_str(full_cap_event));
+-
+-			set_full_capacity(battery->fs, x);
+-			set_full_cap_event(battery->fs, full_cap_event);
+-
+-			/* recov full cap */
+-			sec_bat_recov_full_capacity(battery);
+-
+-			__pm_stay_awake(battery->monitor_ws);
+-			queue_delayed_work(battery->monitor_wqueue, &battery->monitor_work, 0);
+-		}
++		is_changed = apply_full_capacity(battery, x, full_cap_event);
+ 		pr_info("%s: %s full cap(%d, %s)\n",
+ 			__func__, (is_changed ? "set" : "same"), x, conv_full_cap_str(full_cap_event));
+ 	}
+diff -u -r a/exynos/device/mx/mx8855/drivers/battery/common/sb_full_soc.h b/exynos/device/mx/mx8855/drivers/battery/common/sb_full_soc.h
+--- a/exynos/device/mx/mx8855/drivers/battery/common/sb_full_soc.h
++++ b/exynos/device/mx/mx8855/drivers/battery/common/sb_full_soc.h
+@@ -31,6 +31,8 @@
+ void sec_bat_recov_full_capacity(struct sec_battery_info *battery);
+ void sec_bat_check_full_capacity(struct sec_battery_info *battery);
+ 
++int sb_full_soc_get_end_threshold(struct sec_battery_info *battery);
++int sb_full_soc_set_end_threshold(struct sec_battery_info *battery, int percent);
+ int sb_full_soc_init(struct sec_battery_info *battery);
+ 
+ #endif /* __SB_FULL_SOC_H */
+diff -u -r a/exynos/device/mx/mx8855/drivers/battery/common/sec_battery.c b/exynos/device/mx/mx8855/drivers/battery/common/sec_battery.c
+--- a/exynos/device/mx/mx8855/drivers/battery/common/sec_battery.c
++++ b/exynos/device/mx/mx8855/drivers/battery/common/sec_battery.c
+@@ -96,6 +96,7 @@
+ #endif
+ 	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
+ 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+ };
+ 
+ static enum power_supply_property sec_power_props[] = {
+@@ -6894,6 +6895,8 @@
+ 		pr_info("%s: set POWER_SUPPLY_PROP_CAPACITY(%d)\n", __func__, val->intval);
+ 		power_supply_changed(battery->psy_bat);
+ 		break;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		return sb_full_soc_set_end_threshold(battery, val->intval);
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+ 		break;
+ 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+@@ -7424,6 +7427,27 @@
+ 	return battery->status;
+ }
+ 
++/*
++ * Held at the charge limit, or kept from charging for another reason with the
++ * charger plugged in, the battery neither takes nor gives: the charger feeds
++ * the tablet and the gauge reads a few milliamperes either way. Desktops take
++ * any negative reading for a discharge (UPower then says "discharging", with
++ * weeks of time left), so a reading that small is told as none. A real
++ * discharge with the charger plugged in, as when it is left unused to come
++ * down to a new limit, is hundreds of milliamperes and is told as it is.
++ */
++#define SEC_BAT_HELD_CURRENT_UA	50000
++
++static int sec_bat_held_current(struct sec_battery_info *battery, int ua)
++{
++	if (sec_bat_check_status(battery) == POWER_SUPPLY_STATUS_NOT_CHARGING &&
++		!is_nocharge_type(battery->cable_type) &&
++		abs(ua) <= SEC_BAT_HELD_CURRENT_UA)
++		return 0;
++
++	return ua;
++}
++
+ static int sec_bat_get_property(struct power_supply *psy,
+ 				enum power_supply_property psp,
+ 				union power_supply_propval *val)
+@@ -7546,13 +7570,13 @@
+ 		value.intval = SEC_BATTERY_CURRENT_UA;
+ 		psy_do_property(battery->pdata->fuelgauge_name, get,
+ 			POWER_SUPPLY_PROP_CURRENT_NOW, value);
+-		val->intval = value.intval;
++		val->intval = sec_bat_held_current(battery, value.intval);
+ 		break;
+ 	case POWER_SUPPLY_PROP_CURRENT_AVG:
+ 		value.intval = SEC_BATTERY_CURRENT_UA;
+ 		psy_do_property(battery->pdata->fuelgauge_name, get,
+ 			POWER_SUPPLY_PROP_CURRENT_AVG, value);
+-		val->intval = value.intval;
++		val->intval = sec_bat_held_current(battery, value.intval);
+ 		break;
+ 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+ 	case POWER_SUPPLY_PROP_CHARGE_FULL:
+@@ -7576,6 +7600,9 @@
+ 				val->intval = 100;
+ 		}
+ 		break;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		val->intval = sb_full_soc_get_end_threshold(battery);
++		break;
+ 	case POWER_SUPPLY_PROP_TEMP:
+ 		val->intval = battery->temperature;
+ 		break;
+@@ -10244,6 +10271,16 @@
+ 	return 0;
+ }
+ 
++/*
++ * The one property a program is meant to write through the standard sysfs
++ * file; the others that sec_bat_set_property() takes are the driver's own.
++ */
++static int sec_bat_property_is_writeable(struct power_supply *psy,
++				enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
++}
++
+ static const struct power_supply_desc battery_power_supply_desc = {
+ 	.name = "battery",
+ 	.type = POWER_SUPPLY_TYPE_BATTERY,
+@@ -10251,6 +10288,7 @@
+ 	.num_properties = ARRAY_SIZE(sec_battery_props),
+ 	.get_property = sec_bat_get_property,
+ 	.set_property = sec_bat_set_property,
++	.property_is_writeable = sec_bat_property_is_writeable,
+ };
+ 
+ static const struct power_supply_desc usb_power_supply_desc = {

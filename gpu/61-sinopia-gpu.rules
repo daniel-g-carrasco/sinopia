@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The tablet has two graphics cards: the GPU (sgpu), which draws, and the display controller,
+# which only shows. From version 49 GNOME's compositor draws with the card that has the
+# built-in panel, here the one that cannot draw: it then falls back to buffers of the display
+# and uses up the display's address space. This names the GPU as the card to draw with.
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="sgpu", TAG+="mutter-device-preferred-primary"

@@ -1,0 +1,57 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+The display driver accepts the buffers of a desktop Linux system.
+
+Two things, both coming from the driver having been written for Android's compositor:
+
+- it gave the hardware, as the length of a line in memory, the declared width of the
+  framebuffer, without looking at the pitch: a buffer 1440 wide with lines of 1472
+  pixels (Mesa's allocators align to 64) came out with slanted stripes. For linear RGB
+  buffers the length now comes from the pitch;
+- among the plane modifiers (IN_FORMATS) the linear one was missing, though the driver
+  already accepts it: whoever picks a modifier from that list found none it could use.
+
+--- a/exynos/soc-series/s-android15/drivers/dpu/exynos_drm_dpp.c
++++ b/exynos/soc-series/s-android15/drivers/dpu/exynos_drm_dpp.c
+@@ -196,6 +196,8 @@
+ 	if (test_bit(DPP_ATTR_SBWC, &dpp->attr))
+ 		add_modifier(DRM_FORMAT_MOD_SAMSUNG_SBWC(0, 0, 0), modifiers, dpp, i);
+ 
++	/* For user space that takes the modifiers it may use from IN_FORMATS. */
++	add_modifier(DRM_FORMAT_MOD_LINEAR, modifiers, dpp, i);
+ 	add_modifier(DRM_FORMAT_MOD_INVALID, modifiers, dpp, i);
+ 
+ 	return modifiers;
+@@ -353,6 +355,21 @@
+ 		config->is_scale = true;
+ }
+ 
++/*
++ * The hardware wants the length of a line in memory. In a linear RGB buffer
++ * that is the pitch, and it may be longer than what the buffer shows.
++ */
++static u32 dpp_fb_line_width(const struct drm_framebuffer *fb)
++{
++	const struct drm_format_info *info = fb->format;
++
++	if (fb->modifier != DRM_FORMAT_MOD_LINEAR || info->is_yuv ||
++			info->num_planes != 1 || !info->cpp[0])
++		return fb->width;
++
++	return max_t(u32, fb->width, fb->pitches[0] / info->cpp[0]);
++}
++
+ static void dpp_convert_plane_state_to_config(const struct dpp_device *dpp,
+ 				struct dpp_params_info *config,
+ 				const struct exynos_drm_plane_state *state,
+@@ -368,7 +385,7 @@
+ 	config->src.y = state->base.src.y1 >> 16;
+ 	config->src.w = drm_rect_width(&state->base.src) >> 16;
+ 	config->src.h = drm_rect_height(&state->base.src) >> 16;
+-	config->src.f_w = fb->width;
++	config->src.f_w = dpp_fb_line_width(fb);
+ 	config->src.f_h = fb->height;
+ 
+ 	config->dst.x = state->base.dst.x1;

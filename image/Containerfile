@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Tools for assembling an arm64 root. The root has its own RPM database.
+FROM registry.opensuse.org/opensuse/tumbleweed:latest
+RUN zypper -n --gpg-auto-import-keys refresh \
+    && zypper -n install --no-recommends curl gcc glib2-tools glibc-devel systemd tar udev zstd \
+    && zypper -n clean --all

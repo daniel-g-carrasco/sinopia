@@ -1,0 +1,3 @@
+# A btrfs root with snapshots: immutable openSUSE asks for it (transactional-update, snapper).
+CONFIG_BTRFS_FS=y
+CONFIG_BTRFS_FS_POSIX_ACL=y

@@ -1,0 +1,5 @@
+# Virtual console and framebuffer (text screens without a graphical session)
+CONFIG_VT=y
+CONFIG_FB=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_FRAMEBUFFER_CONSOLE=y

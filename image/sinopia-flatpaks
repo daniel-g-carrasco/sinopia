@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Install Sinopia's first group of applications after the system has booted.
+set -eu
+
+state=${STATE_DIRECTORY:?}
+while IFS= read -r app; do
+    case $app in ''|'#'*) continue ;; esac
+    set -- "$@" "app/$app/aarch64/stable"
+done < /usr/share/sinopia/flatpaks
+flatpak install --system --noninteractive --assumeyes --or-update flathub "$@"
+touch "$state/installed"

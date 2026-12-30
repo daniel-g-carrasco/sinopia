@@ -1,0 +1,145 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Gives the Bluetooth controller its public address, after which the kernel
+powers it on and BlueZ can use it.
+
+Samsung's driver registers the controller without an address. With our patch
+(kernel/patch/bluetooth-public-address.patch) it shows up as "unconfigured"
+and waits for the address through the kernel's Bluetooth management interface.
+The address of this very tablet is a file in Android's EFS partition; that
+partition also holds what makes the modem this modem, so it is locked read
+only before it is mounted, and mounted without replaying its journal. The
+address is never printed.
+
+Until the patched module is the one the boot loads, it is swapped in here: the
+stock one can be unloaded, because the kernel never manages to open it.
+
+The management interface is spoken directly: btmgmt does not finish when it
+has no terminal, as under systemd.
+"""
+import ctypes
+import pathlib
+import re
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+EFS = "/dev/disk/by-partlabel/efs"
+EFS_ADDRESS = "bluetooth/bt_addr"       # XX:XX:XX:XX:XX:XX
+MODULE = pathlib.Path("/usr/lib/sinopia/scsc_bt.ko")
+LOADED_VERSION = pathlib.Path("/sys/module/scsc_bt/srcversion")
+WAIT_S = 20
+
+# Management interface (BlueZ, doc/mgmt-api.txt)
+HCI_DEV_NONE = 0xFFFF
+HCI_CHANNEL_CONTROL = 3
+MGMT_INDEX_NONE = 0xFFFF
+MGMT_OP_READ_INDEX_LIST = 0x0003
+MGMT_OP_READ_UNCONF_INDEX_LIST = 0x0036
+MGMT_OP_SET_PUBLIC_ADDRESS = 0x0039
+MGMT_EV_CMD_COMPLETE = 0x0001
+MGMT_EV_CMD_STATUS = 0x0002
+REPLY_S = 5
+
+
+def say(text):
+    print(f"sinopia-bluetooth: {text}", flush=True)
+
+
+def run(*command):
+    subprocess.run(command, check=True)
+
+
+def use_patched_driver():
+    if not MODULE.exists():
+        return
+    wanted = subprocess.run(["modinfo", "-F", "srcversion", str(MODULE)], check=True,
+                            capture_output=True, text=True).stdout.strip()
+    if LOADED_VERSION.exists() and LOADED_VERSION.read_text().strip() == wanted:
+        return
+    subprocess.run(["rmmod", "scsc_bt"], stderr=subprocess.DEVNULL)
+    run("insmod", str(MODULE))
+    say("patched driver loaded")
+
+
+def management_socket():
+    sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
+    # Python cannot bind to a channel: struct sockaddr_hci by hand.
+    address = struct.pack("<HHH", socket.AF_BLUETOOTH, HCI_DEV_NONE, HCI_CHANNEL_CONTROL)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.bind(sock.fileno(), address, len(address)) != 0:
+        raise OSError(ctypes.get_errno(), "bind to the management channel")
+    sock.settimeout(REPLY_S)
+    return sock
+
+
+def command(sock, opcode, index, parameters=b""):
+    """Send one command; return (status, reply parameters)."""
+    sock.send(struct.pack("<HHH", opcode, index, len(parameters)) + parameters)
+    while True:
+        packet = sock.recv(1024)
+        event, _index, _length = struct.unpack_from("<HHH", packet)
+        if event not in (MGMT_EV_CMD_COMPLETE, MGMT_EV_CMD_STATUS):
+            continue
+        replied, status = struct.unpack_from("<HB", packet, 6)
+        if replied == opcode:
+            return status, packet[9:]
+
+
+def indexes(sock, opcode):
+    status, reply = command(sock, opcode, MGMT_INDEX_NONE)
+    if status or len(reply) < 2:
+        return []
+    count, = struct.unpack_from("<H", reply)
+    return list(struct.unpack_from(f"<{count}H", reply, 2))
+
+
+def address_from_efs():
+    with tempfile.TemporaryDirectory(prefix="sinopia-efs.", dir="/run") as mount_point:
+        run("blockdev", "--setro", EFS)
+        run("mount", "-t", "ext4", "-o", "ro,noload", EFS, mount_point)
+        try:
+            text = (pathlib.Path(mount_point) / EFS_ADDRESS).read_text(errors="replace")[:17]
+        except OSError:
+            text = ""
+        finally:
+            run("umount", mount_point)
+    if not re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", text):
+        return None
+    # On the wire the address goes least significant byte first.
+    return bytes.fromhex(text.replace(":", ""))[::-1]
+
+
+def main():
+    use_patched_driver()
+    sock = management_socket()
+    deadline = time.monotonic() + WAIT_S
+    while True:
+        unconfigured = indexes(sock, MGMT_OP_READ_UNCONF_INDEX_LIST)
+        if unconfigured:
+            break
+        if indexes(sock, MGMT_OP_READ_INDEX_LIST):
+            say("controller already configured")
+            return 0
+        if time.monotonic() > deadline:
+            say(f"no controller after {WAIT_S}s")
+            return 1
+        time.sleep(1)
+
+    address = address_from_efs()
+    if address is None:
+        say("no Bluetooth address in EFS")
+        return 1
+    status, _reply = command(sock, MGMT_OP_SET_PUBLIC_ADDRESS, unconfigured[0], address)
+    if status:
+        say(f"the kernel refused the address: status {status:#04x}")
+        return 1
+    say("address set")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

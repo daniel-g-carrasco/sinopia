@@ -1,0 +1,4 @@
+# The device kernel (the one the vendor modules are built against) exports every symbol,
+# as kleaf does with trim_nonlisted_kmi = False: cfg80211 and the other modules that
+# Samsung builds outside the GKI list must be usable by the Exynos drivers.
+# CONFIG_TRIM_UNUSED_KSYMS is not set

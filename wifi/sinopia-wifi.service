@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Sinopia: tell the Wi-Fi driver its country
+
+[Service]
+ExecStart=/usr/libexec/sinopia-wifi
+
+[Install]
+WantedBy=multi-user.target

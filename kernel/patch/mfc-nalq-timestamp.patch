@@ -1,0 +1,35 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+media: mfc: NAL-Q: a picture decoded but not shown yet keeps its timestamp
+
+Outside NAL-Q the timestamp of the stream buffer is copied to the frame
+buffer whenever a picture is decoded (mfc_dec_status_decoding()). In NAL-Q
+it was copied only when a picture was shown in the same step: a picture
+decoded while nothing is shown (MFC_REG_DEC_STATUS_DECODING_ONLY), as
+happens at the start of a stream with B pictures, came out later with the
+timestamp its buffer was queued with.
+
+Android does not notice, it follows its own frame tags. A V4L2 client
+matches frames to pictures by timestamp: with a 1080p60 stream with B
+pictures the timestamps came back as 0, 3, 2, 4, 0, 7... instead of
+0, 3, 2, 4, 1, 7..., and GStreamer dropped a frame ("Too old frames, bug in
+decoder"). With /sys/kernel/debug/mfc/nal_q_disable set they were right.
+---
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_nal_q.c b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_nal_q.c
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_nal_q.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_nal_q.c
+@@ -3090,6 +3090,12 @@
+ 		__mfc_core_nal_q_handle_frame_copy_timestamp(ctx, pOutStr);
+ 		break;
+ 	case MFC_REG_DEC_STATUS_DECODING_ONLY:
++		/*
++		 * A picture that is shown later carries its timestamp too, as
++		 * it does outside NAL-Q; without this it comes out with the
++		 * timestamp its buffer was queued with.
++		 */
++		__mfc_core_nal_q_handle_frame_copy_timestamp(ctx, pOutStr);
+ 		/* move dst buffer from dst_nal_queue to dst_queue for reuse */
+ 		__mfc_core_nal_q_handle_reuse_buffer(ctx, pOutStr);
+ 		break;

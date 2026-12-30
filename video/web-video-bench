@@ -1,0 +1,347 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Plays one page of web-video-test in a browser of choice, as a program started from the graphical
+# session, and measures what a page cannot tell: the processor time of the browser's processes and
+# of the compositor, and whether one of the browser's processes holds the hardware decoder open.
+# The frames come from the page's own reports, which web-video-test prints.
+#
+# Usage: web-video-bench <seconds> <page query> <browser command...>      (as root or the session user)
+#   web-video-bench 30 'f=test-1080p60.mp4' epiphany --new-window
+#   web-video-bench 30 'f=test-1080p60.mp4&canvas=1' /tmp/b/ff/usr/lib64/firefox/firefox --profile /tmp/b/ffp
+# The page's address is added as the last argument of the command. web-video-test is started on the
+# films in $SINOPIA_FILMS (default /tmp/v) and stopped at the end, like the browser.
+# Variables for the browser: SINOPIA_BENCH_ENV, as "NAME=value NAME=value".
+# browser-matrix.sh also uses --session COMMAND and SINOPIA_MATRIX (gst skips the server).
+set -u
+
+# The first user created by GNOME need not have uid 1000.
+seat=$(loginctl show-seat seat0 -p ActiveSession --value) || exit 1
+[ -n "$seat" ] && [ "$(loginctl show-session "$seat" -p Type --value)" = wayland ] &&
+    [ "$(loginctl show-session "$seat" -p Class --value)" = user ] || exit 1
+uid=$(loginctl show-session "$seat" -p User --value) || exit 1
+runtime=/run/user/$uid
+session() {
+    if [ "$EUID" = 0 ]; then
+        runuser -u "$(id -nu "$uid")" -- env XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" "$@"
+    else
+        [ "$EUID" = "$uid" ] || return 1
+        XDG_RUNTIME_DIR=$runtime DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus "$@"
+    fi
+}
+if [ "$1" = --session ]; then shift; session "$@"; exit $?; fi
+
+seconds=$1 query=$2
+shift 2
+films=${SINOPIA_FILMS:-/tmp/v}
+port=8765
+matrix=${SINOPIA_MATRIX:-}
+warm=12
+player=bench-browser
+server=bench-films
+if [ -n "$matrix" ]; then
+    warm=40
+    port=0
+    player=$player-$$-$RANDOM
+    server=$server-$$-$RANDOM
+fi
+here=$(dirname "$(readlink -f "$0")")
+
+stop() {
+    local unit=$1 state
+    [[ $unit == *.scope ]] || unit+=.service
+    session systemctl --user stop "$unit" 2>/dev/null || :
+    state=$(session systemctl --user show -p ActiveState --value "$unit" 2>/dev/null)
+    case "$state" in
+        inactive|failed) return ;;
+    esac
+    session systemctl --user kill --kill-whom=all --signal=KILL "$unit" 2>/dev/null || :
+    session systemctl --user stop "$unit" 2>/dev/null || :
+    state=$(session systemctl --user show -p ActiveState --value "$unit" 2>/dev/null)
+    [[ $state == inactive || $state == failed ]]
+}
+# The browser is the unit's first process and its descendants; the control groups that hold them are the
+# unit's and those the browser moved itself to (Chromium makes a scope of its own).
+family() {
+    local child
+    [ -d "/proc/$1" ] || return 0
+    echo "$1"
+    for child in $(pgrep -P "$1"); do family "$child"; done
+}
+groups() {
+    for pid in $(family "$main"); do sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null; done | sort -u
+}
+spent() {
+    local group total=0
+    for group in $(groups); do
+        total=$((total + $(awk '$1 == "usage_usec" { print $2 }' "/sys/fs/cgroup$group/cpu.stat" 2>/dev/null || echo 0)))
+    done
+    echo $total
+}
+shell_spent() {
+    awk '{ sub(/.*\) /, ""); printf "%.0f", ($12 + $13) * 10000 }' "/proc/$(pgrep -u "$uid" -x gnome-shell | head -1)/stat"
+}
+journal() {
+    local unit=$1
+    shift
+    if [ "$EUID" = 0 ]; then
+        journalctl -b --no-pager -o cat "_SYSTEMD_USER_UNIT=$unit.service" "_UID=$uid" "$@"
+    else
+        session journalctl -b --user --no-pager -o cat -u "$unit" "$@"
+    fi
+}
+# In diagnostic mode stdout and stderr go through a pipe independent of
+# journald. The user journal may be empty or rate-limited.
+out=${SINOPIA_TRACE_DIR:-}
+capture=()
+redact() {
+    timeout "$((seconds + warm + 65))" python3 -I -B "$here/web-video-test" --redact "$(id -nu "$uid")"
+}
+messages() {
+    if [ -z "$out" ]; then journal "$@"; return; fi
+    local log=player
+    [ "$1" != "$server" ] || log=page
+    cat "$out/$log.log" 2>/dev/null
+}
+report() {
+    messages "$server" -n 1 | tr ' ' '\n' | awk -F= -v want="$1" '$1 == want { print $2 }'
+}
+# fpsdisplaysink already subtracts drops. The page reports totalVideoFrames as shown.
+# Use the same delta calculation for both, allowing the count to reset on a loop.
+frames() {
+    if [ "$matrix" = gst ]; then
+        messages "$player" --since "@$started" --until "@$finished" |
+            sed -nE 's/^([^ ]+) .*rendered: ([0-9]+), dropped: ([0-9]+).*/\1 shown=\2 dropped=\3/p'
+    else
+        messages "$server" --since "@$started" --until "@$finished"
+    fi | awk -v skip="${skip:-0}" -v kind="$matrix" '
+        {
+            a = b = ""
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^shown=[0-9]+$/) a = substr($i,7)
+                if ($i ~ /^dropped=[0-9]+$/) b = substr($i,9)
+                if ($i ~ /^error=[0-9]+$/) error = $i
+            }
+            if (a == "" || b == "") next
+            a += 0; b += 0
+            if (!seen && !a && !b) next
+            if (++seen <= skip) next
+            if (!n) first = $1
+            last = $1
+            if (n++) {
+                shown += a >= old ? a - old : a
+                lost += b >= prev ? b - prev : b
+            }
+            old = a; prev = b
+        }
+        END {
+            if (kind != "gst") shown -= lost
+            printf "%d %d %d %.1f %s\n", shown, lost, n, last-first, error
+        }'
+}
+# Keep only known diagnostic strings. URLs, paths, arbitrary process names and
+# the rest of the journal stay out of the result.
+notes() {
+    messages "$player" | grep -Eio 'v4l2(h26[45]|vp[89])dec|[[:alnum:]]+_v4l2m2m|av1dec|vp9dec|VideoDecoderPipeline|FFmpegVideoDecoder|V4L2VideoDecoder|Dav1dVideoDecoder|PIPELINE_ERROR_[A-Z_]+|IS_MUTABLE|unknown colorspace 0|clock problem|Caught recursion|SIGILL|not-negotiated|missing plugin|llvmpipe|zink|DMABuf' |
+        sort -fu | paste -sd, -
+}
+display() {
+    session busctl --user "$1"-property org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig \
+        org.gnome.Mutter.DisplayConfig PowerSaveMode "${@:2}"
+}
+# behind the lock screen the compositor draws no window: the session is not unlocked from here, it is told
+locked() {
+    [ "$(session busctl --user call org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver GetActive)" = "b true" ]
+}
+
+instance_file=
+launched=()
+# A Flatpak may move to its own app scope. Address only the numeric
+# instance returned by this invocation, never an application name.
+# shellcheck disable=SC2329 # called by the EXIT trap
+stop_instance() {
+    local instance list scope
+    [ -n "$instance_file" ] || return 0
+    instance=$(session cat "$instance_file") || return 1
+    session rm -f -- "$instance_file" || return 1
+    [ -n "$instance" ] || return 0
+    [[ $instance =~ ^[0-9]+$ ]] || return 1
+    # Flatpak 1.18 names the scope after the app and instance.
+    list=$(session systemctl --user list-units --plain --no-legend "app-flatpak-*-$instance.scope") || return 1
+    while read -r scope _; do
+        [[ $scope == app-flatpak-*-"$instance".scope ]] || continue
+        stop "$scope" || return 1
+    done <<< "$list"
+    for _ in {1..20}; do
+        list=$(session flatpak ps --columns=instance) || return 1
+        grep -Eq "^[[:space:]]*${instance}[[:space:]]*$" <<< "$list" || return 0
+        session flatpak kill "$instance" >/dev/null 2>&1 || :
+        sleep 0.2
+    done
+    return 1
+}
+# shellcheck disable=SC2329 # EXIT trap
+cleanup() {
+    local rc=$? bad=0 pid unit
+    trap - EXIT
+    trap '' INT TERM HUP
+    # Keep loopback alive until the browser and its sandbox are gone.
+    if [[ " ${launched[*]} " == *" $player "* ]]; then stop "$player" || bad=1; fi
+    stop_instance || bad=1
+    if [[ " ${launched[*]} " == *" $server "* ]]; then stop "$server" || bad=1; fi
+    for pid in "${capture[@]}"; do wait "$pid" || :; done
+    if [ -n "${SINOPIA_TRACE_DIR:-}" ]; then
+        for unit in "${launched[@]}"; do
+            session journalctl -b --user --no-pager -o cat -u "$unit.service" 2>&1
+            if [ "$EUID" = 0 ]; then
+                journalctl -b --no-pager -o cat "USER_UNIT=$unit.service" + "_SYSTEMD_USER_UNIT=$unit.service" 2>&1
+            fi
+        done | redact > "$out/journal.log"
+    elif [ -n "$out" ]; then
+        rm -f "$out/player.log" "$out/page.log"
+        rmdir "$out"
+    fi
+    if [ "$bad" != 0 ]; then
+        echo "cleanup unconfirmed for $player or $server, stopping matrix" >&2
+        exit 3
+    fi
+    exit "$rc"
+}
+if [ -n "$matrix" ]; then
+    if locked; then echo session-locked; exit 3; fi
+    if [ -z "$out" ]; then
+        base=$runtime
+        if [ "$EUID" = 0 ]; then base=/run; fi
+        out=$(mktemp -d "$base/sinopia-video.XXXXXXXX") || exit 3
+    fi
+    trap cleanup EXIT
+    trap 'exit 130' INT TERM HUP
+else
+    stop "$player"
+    stop "$server"
+fi
+display set i 0
+session busctl --user set-property org.gnome.Shell /org/gnome/Shell org.gnome.Shell OverviewActive b false
+setenv=()
+case "$matrix" in
+    web|gst) setenv+=("--setenv=GST_DEBUG=2,v4l2videodec:4" --setenv=GST_DEBUG_NO_COLOR=1) ;;
+    firefox) setenv+=(--setenv=MOZ_LOG=PlatformDecoderModule:4) ;;
+esac
+if [ -n "${SINOPIA_TRACE_DIR:-}" ]; then
+    query="$query&diag=1"
+    setenv+=("--setenv=GST_DEBUG=2,playbin*:4,decodebin*:4,v4l2videodec:4,webkit*:4")
+fi
+for pair in ${SINOPIA_BENCH_ENV:-}; do setenv+=("--setenv=$pair"); done
+launch() {
+    local unit=$1
+    shift
+    local cmd=(systemd-run --user --quiet --collect --unit="$unit.service" -p TimeoutStopSec=5 -p KillMode=control-group)
+    launched+=("$unit")
+    if [ -z "$out" ]; then session "${cmd[@]}" "$@"; return; fi
+    local log=player limit=$((seconds + warm + 20))
+    if [ "$unit" = "$server" ]; then log=page; limit=$((limit + 25)); fi
+    session timeout -k 3 "$((limit + 10))" "${cmd[@]}" --pipe --wait \
+        -p "RuntimeMaxSec=$limit" "$@" </dev/null 2>&1 | redact > "$out/$log.log" &
+    capture+=("$!")
+    for _ in {1..50}; do
+        session systemctl --user is-active --quiet "$unit" 2>/dev/null && return 0
+        kill -0 "$!" 2>/dev/null || return 1
+        sleep 0.1
+    done
+    return 1
+}
+if [ "$matrix" != gst ]; then
+    launch "$server" python3 "$here/web-video-test" "$films" $port || exit 1
+    if [ "$port" = 0 ]; then
+        for _ in {1..50}; do
+            port=$(report listening | head -1)
+            [[ $port =~ ^[1-9][0-9]*$ ]] && break
+            sleep 0.1
+        done
+        [[ $port =~ ^[1-9][0-9]*$ ]] || { echo server-timeout; exit 1; }
+    fi
+    set -- "$@" "http://127.0.0.1:$port/?$query"
+fi
+if [ -n "$matrix" ] && [ "$1" = flatpak ]; then
+    if [ -n "${SINOPIA_GL:-}" ]; then setenv+=("--setenv=FLATPAK_GL_DRIVERS=$SINOPIA_GL:default"); fi
+    instance_file=$(session mktemp "$runtime/sinopia-instance.XXXXXXXX") || exit 1
+    # Keep a parent in the service even if flatpak moves into app.slice.
+    shift 2
+    set -- sh -c 'exec 3>"$1"; shift; flatpak run --die-with-parent --instance-id-fd=3 "$@" & wait $!' sh "$instance_file" "$@"
+fi
+launch "$player" "${setenv[@]}" -- "$@" || exit 1
+main=$(session systemctl --user show -p MainPID --value "$player")
+[[ $main =~ ^[1-9][0-9]*$ ]] || exit 1
+
+started=0 finished=0
+if [ -n "$matrix" ]; then
+    # Include the last warm-up sample as the baseline. Read actual
+    # counter pairs even when the journal has no user entries.
+    for ((i=0; i<warm; i++)); do
+        read -r _ _ samples _ error < <(frames)
+        if ((samples > 0)); then break; fi
+        session systemctl --user is-active --quiet "$player.service" || break
+        sleep 1
+    done
+    if ((samples == 0)); then
+        echo "- - - - n=0 no-samples ${error:-startup-timeout} $(notes)"
+        exit 0
+    fi
+    skip=$((samples - 1))
+else
+    sleep "$warm"
+fi
+before=$(groups)
+shell=0
+[ -n "$matrix" ] || shell=$(shell_spent)
+browser=$(spent)
+started=$(date +%s.%6N)
+sleep "$seconds"
+finished=$(date +%s.%6N)
+browser=$(($(spent) - browser))
+[ -n "$matrix" ] || shell=$(($(shell_spent) - shell))
+after=$(groups)
+read -r shown dropped samples span error < <(frames)
+
+holder=no
+icd=
+for pid in $(family "$main"); do
+    if [ -n "${SINOPIA_GL:-}" ] && grep -q '/libvulkan_xclipse.so' "/proc/$pid/maps" 2>/dev/null; then
+        icd=xclipse-mapped
+    fi
+    if ! ls "/proc/$pid/fd" >/dev/null 2>&1; then
+        [ "$holder" != no ] || holder=unknown
+        continue
+    fi
+    for node in $(find "/proc/$pid/fd" -lname '/dev/video[0-9]*' -printf '%l\n' 2>/dev/null | sort -u); do
+        [[ $node =~ ^/dev/video[0-9]+$ ]] || continue
+        name=$(cat "/proc/$pid/comm" 2>/dev/null)
+        case "$name" in
+            gst-launch*|WebKit*|epiphany|firefox*|RDD*|chrom*|brave*|vivaldi*) ;;
+            *) name=pid$pid ;;
+        esac
+        holder=${name// /_}@${node##*/}
+        if [ "$(cat "/sys/class/video4linux/${node##*/}/name" 2>/dev/null)" = s5p-mfc-dec ]; then
+            break 2
+        fi
+    done
+done
+if [ -n "$matrix" ]; then
+    cpu=$((browser / 1000))
+    if [ "$before" != "$after" ] || [ -z "$before" ] || [ "$browser" -le 0 ]; then cpu=-; fi
+    if [ "$samples" -lt 2 ]; then shown=- dropped=- error="no-samples $error"; fi
+    [ -d "/proc/$main" ] || error="exited $error"
+    [ "$(display get)" = "i 0" ] || error="screen-off $error"
+    locked && error="session-locked $error"
+    echo "$shown $dropped $cpu $holder n=$samples window=${seconds}s reports=${span}s $icd $error $(notes)"
+    exit 0
+fi
+echo "$query: alive=$([ -d "/proc/$main" ] && echo yes || echo no)" \
+    "frames/s=$((shown / seconds)) dropped/s=$((dropped / seconds))" \
+    "browser=$((browser / seconds / 10000))% shell=$((shell / seconds / 10000))%" \
+    "hardware-decoder=$holder $([ "$(display get)" = "i 0" ] || echo screen-off) $(locked && echo session-locked) $(report error | sed 's/^./error=&/')" \
+    "$(for word in drawn pixel state quality; do value=$(report $word); [ -n "$value" ] && printf '%s=%s ' $word "$value"; done)"
+if [ -z "${SINOPIA_BENCH_KEEP:-}" ]; then
+    stop "$player"
+    stop "$server"
+fi
+exit 0

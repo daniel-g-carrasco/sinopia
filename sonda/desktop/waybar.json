@@ -1,0 +1,45 @@
+{
+    "layer": "top",
+    "position": "top",
+    "height": 40,
+    "modules-left": ["custom/apps", "custom/keyboard"],
+    "modules-center": ["clock"],
+    "modules-right": ["network", "custom/battery", "custom/close", "custom/power"],
+    "custom/apps": {
+        "format": "\uf00a",
+        "tooltip": false,
+        "on-click": "nwggrid -s 64"
+    },
+    "custom/keyboard": {
+        "format": "\uf11c",
+        "tooltip": false,
+        "on-click": "pkill -RTMIN wvkbd-mobintl"
+    },
+    "custom/close": {
+        "format": "\uf00d",
+        "tooltip": false,
+        "on-click": "swaymsg kill"
+    },
+    "custom/power": {
+        "format": "\uf011",
+        "tooltip": false,
+        "on-click": "nwgbar -t /usr/local/share/desktop/power.json -s 64"
+    },
+    "clock": {
+        "timezone": "Europe/Rome",
+        "format": "{:%d/%m  %H:%M}",
+        "tooltip": false
+    },
+    "network": {
+        "format-wifi": "\uf1eb {essid}",
+        "format-ethernet": "",
+        "format-disconnected": "",
+        "tooltip": false
+    },
+    "custom/battery": {
+        "exec": "cat /sys/class/power_supply/battery/capacity",
+        "interval": 60,
+        "format": "\uf240 {}%",
+        "tooltip": false
+    }
+}

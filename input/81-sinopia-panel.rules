@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# After libinput's own rule (80), which gives each device a group of its own.
+
+# Pen and touch are one panel: in the same device group libinput ignores the touch under the
+# hand that holds the pen.
+KERNEL=="event*", ATTRS{name}=="sec_e-pen", ENV{LIBINPUT_DEVICE_GROUP}="sinopia-panel"
+KERNEL=="event*", ATTRS{name}=="sec_touchscreen", ENV{LIBINPUT_DEVICE_GROUP}="sinopia-panel"
+
+# A desktop that sees a pointing device concludes that this is not a tablet: GNOME then neither
+# rotates the screen nor brings up the on-screen keyboard. Three devices look like pointers and
+# are not:
+# - the touch screen declares two buttons in the mouse range (280, 281), so udev tags it as a
+#   mouse too; libinput also reads the tags of the parent device, hence SUBSYSTEM and not KERNEL;
+# - the touch driver registers a second device, a touchpad: the screen used as a pad in
+#   Samsung's desktop mode;
+# - the sensor hub's "meta_event" device reports through wheel axes.
+SUBSYSTEM=="input", ATTRS{name}=="sec_touchscreen", ENV{ID_INPUT_MOUSE}=""
+KERNEL=="event*", ATTRS{name}=="sec_touchpad", ENV{LIBINPUT_IGNORE_DEVICE}="1"
+KERNEL=="event*", ATTRS{name}=="meta_event", ENV{LIBINPUT_IGNORE_DEVICE}="1"

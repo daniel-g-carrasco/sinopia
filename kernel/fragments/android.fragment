@@ -1,0 +1,4 @@
+# To keep booting Android with our kernel: the stock GKI modules are signed with Samsung's
+# key, which the rebuilt kernel does not know; without this protection they load all the
+# same, as unsigned modules (the CRC check stays).
+# CONFIG_MODULE_SIG_PROTECT is not set

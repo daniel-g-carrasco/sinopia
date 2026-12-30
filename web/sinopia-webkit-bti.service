@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Sinopia: let WebKitGTK run on a processor with BTI
+ConditionPathExistsGlob=/usr/lib*/libjavascriptcoregtk-*.so.*
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/sinopia-webkit-bti
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Install Sinopia's first Flathub applications
+After=network-online.target
+Wants=network-online.target
+ConditionVirtualization=!container
+ConditionPathExists=!/var/lib/sinopia-flatpaks/installed
+
+[Service]
+Type=oneshot
+StateDirectory=sinopia-flatpaks
+ExecStart=/usr/libexec/sinopia-flatpaks

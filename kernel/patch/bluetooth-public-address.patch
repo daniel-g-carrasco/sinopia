@@ -1,0 +1,119 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-28.
+
+Bluetooth: let the kernel's own stack power on the Samsung controller
+
+The scsc_bt driver registers its controller with a first open that is only
+pretended: nothing is sent to the chip, so the controller ends up with the
+address set to all zeros. Android does not mind, because its Bluetooth
+stack lives in user space and opens the controller through the HCI user
+channel, which skips the kernel's checks. BlueZ uses the stack of the
+kernel, and that one refuses to power on a controller that has neither a
+public nor a static address: "Set Powered for hci0 failed with status 0x03",
+without the driver ever being called.
+
+Register the controller as unconfigured instead, the standard way for a
+controller whose address comes from outside. User space sets the address
+with the Set Public Address command ("btmgmt public-addr"); the kernel then
+opens the controller for real, the driver hands that address to the firmware
+when it starts the service, and the controller shows up configured.
+
+The firmware keeps receiving the address as before; the bluetooth_address
+parameter still works for the user channel.
+---
+diff -u -r a/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_hci_uart.c b/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_hci_uart.c
+--- a/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_hci_uart.c
++++ b/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_hci_uart.c
+@@ -65,11 +65,43 @@
+ 	return 0;
+ }
+ 
++static int scsc_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr)
++{
++	struct hci_uart *hu = hci_get_drvdata(hdev);
++	struct scsc_data *scsc = hu->priv;
++
++	/*
++	 * The firmware takes its address when the service starts, in
++	 * scsc_hup_setup: by now there is nothing left to send, only to say
++	 * whether that start happened.
++	 */
++	return scsc && test_bit(SLSI_HUP_READY, &scsc->flags) ? 0 : -ENODEV;
++}
++
+ static int scsc_setup_diag(struct hci_dev *hdev, bool enable)
+ {
+ 	SCSC_TAG_INFO(BT_COMMON, "handle first open\n");
+ 
+-	set_bit(HCI_QUIRK_NON_PERSISTENT_SETUP, &hdev->quirks);
++	/*
++	 * The first open after booting is skipped (see scsc_hup_setup), so the
++	 * controller is registered without an address. That is enough for
++	 * Android, whose Bluetooth stack lives in user space and opens the
++	 * controller through the HCI user channel. The stack of the kernel
++	 * instead refuses to power on a controller without an address, and it
++	 * would never get to the open that reads it.
++	 *
++	 * Register the controller as unconfigured: it then waits for its
++	 * public address from user space (the Set Public Address command of
++	 * the management interface, "btmgmt public-addr"), and the kernel
++	 * opens it for real as soon as the address arrives. The flag is set
++	 * here and not through the quirk alone, because the quirk makes the
++	 * kernel send commands during this very open, which nobody answers.
++	 */
++	if (!test_and_set_bit(HCI_QUIRK_NON_PERSISTENT_SETUP, &hdev->quirks)) {
++		set_bit(HCI_QUIRK_INVALID_BDADDR, &hdev->quirks);
++		hdev->set_bdaddr = scsc_set_bdaddr;
++		hci_dev_set_flag(hdev, HCI_UNCONFIGURED);
++	}
+ 	return 0;
+ }
+ 
+@@ -139,6 +171,16 @@
+ 		return -EAGAIN;
+ 	}
+ 
++	/* The public address set through the management interface, if any. */
++	if (bacmp(&hdev->public_addr, BDADDR_ANY)) {
++		u64 address = 0;
++		int i;
++
++		for (i = sizeof(hdev->public_addr.b) - 1; i >= 0; i--)
++			address = (address << 8) | hdev->public_addr.b[i];
++		scsc_bt_set_bluetooth_address(address);
++	}
++
+ 	ret = scsc_bt_h4_open(SCSC_USER_TYPE_HCIUART);
+ 	if (ret < 0) {
+ 		SCSC_TAG_ERR(BT_COMMON, "slsi_bt_open failed.\n");
+diff -u -r a/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_module.c b/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_module.c
+--- a/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_module.c
++++ b/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_module.c
+@@ -1176,6 +1176,15 @@
+ #endif /* CONFIG_SCSC_INDEPENDENT_SUBSYSTEM */
+ 
+ 
++/*
++ * The address the next service start hands to the firmware: the same value as
++ * the bluetooth_address parameter, for the HCI UART side of this driver.
++ */
++void scsc_bt_set_bluetooth_address(u64 address)
++{
++	bluetooth_address = address;
++}
++
+ /* Start the BT service */
+ int slsi_sm_bt_service_start(void)
+ {
+diff -u -r a/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_priv.h b/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_priv.h
+--- a/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_priv.h
++++ b/exynos/soc-series/s-android15/drivers/misc/samsung/scsc_bt/scsc_bt_priv.h
+@@ -701,6 +701,7 @@
+ 
+ int scsc_bt_h4_open(int user_type);
+ int scsc_bt_h4_release(void);
++void scsc_bt_set_bluetooth_address(u64 address);
+ 
+ void scsc_avdtp_detect_rxtx(u16 hci_connection_handle, const unsigned char *data, uint16_t length, bool is_tx);
+ bool scsc_avdtp_detect_reset_connection_handle(uint16_t hci_connection_handle);

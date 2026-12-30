@@ -1,0 +1,40 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-30.
+
+Build SGPU against Android common 6.6.165.
+
+Pass the scheduler arguments as a structure. Keep the previous
+PCI resize behaviour by passing an empty exclusion mask.
+
+--- a/exynos/external-modules/sgpu/sgpu/amdgpu_device.c
++++ b/exynos/external-modules/sgpu/sgpu/amdgpu_device.c
+@@ -791,7 +791,7 @@
+ 
+ 	pci_release_resource(adev->pdev, 0);
+ 
+-	r = pci_resize_resource(adev->pdev, 0, rbar_size);
++	r = pci_resize_resource(adev->pdev, 0, rbar_size, 0);
+ 	if (r == -ENOSPC)
+ 		DRM_INFO("Not enough PCI address space for a large BAR.");
+ 	else if (r && r != -ENOTSUPP)
+--- a/exynos/external-modules/sgpu/sgpu/amdgpu_fence.c
++++ b/exynos/external-modules/sgpu/sgpu/amdgpu_fence.c
+@@ -560,9 +560,14 @@
+ 		if (sgpu_no_timeout != 0) {
+ 			timeout = MAX_SCHEDULE_TIMEOUT;
+ 		}
+-		r = drm_sched_init(&ring->sched, &amdgpu_sched_ops,
+-				   ring->num_hw_submission, amdgpu_job_hang_limit,
+-				   timeout, NULL, NULL, ring->name, adev->dev);
++		r = drm_sched_init(&ring->sched, &(const struct drm_sched_init_args) {
++			.ops = &amdgpu_sched_ops,
++			.hw_submission = ring->num_hw_submission,
++			.hang_limit = amdgpu_job_hang_limit,
++			.timeout = timeout,
++			.name = ring->name,
++			.dev = adev->dev,
++		});
+ 		if (r) {
+ 			DRM_ERROR("Failed to create scheduler on ring %s.\n",
+ 				  ring->name);

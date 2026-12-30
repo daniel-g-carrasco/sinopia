@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Prints the surfaceless GL renderer and which dma-buf formats the graphics stack of this system can import, at two levels:
+what EGL tells a compositor (formats, and how many modifiers each has), and what the Vulkan
+driver itself offers for a few formats that matter to video. A format that EGL lists with no
+modifiers is one a compositor will not offer to its clients (docs/hardware.md, 4.11), and one
+for which a program cannot know that it may only be sampled, as an external texture.
+
+Usage: dmabuf-formats        as a user, no display needed (EGL's surfaceless platform)
+"""
+import ctypes as C
+
+EGL_PLATFORM_SURFACELESS_MESA = 0x31DD
+VIDEO = ("NV12", "NV21", "YU12", "YV12", "P010", "YUYV")
+
+
+def fourcc(code):
+    return code.to_bytes(4, "little").decode("ascii", "replace")
+
+
+def renderer(egl, display):
+    # Mesa supports EGL_KHR_no_config_context and a surfaceless ES context.
+    # A mapped ICD alone does not distinguish Zink on RADV from software.
+    EGL_CONTEXT_CLIENT_VERSION, EGL_NONE, GL_RENDERER = 0x3098, 0x3038, 0x1F01
+    egl.eglCreateContext.restype = C.c_void_p
+    egl.eglCreateContext.argtypes = [C.c_void_p] * 3 + [C.POINTER(C.c_int)]
+    egl.eglMakeCurrent.argtypes = [C.c_void_p] * 4
+    egl.eglDestroyContext.argtypes = [C.c_void_p] * 2
+    attributes = (C.c_int * 3)(EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE)
+    context = egl.eglCreateContext(display, None, None, attributes)
+    if not context:
+        return "no ES2 context"
+    try:
+        address = egl.eglGetProcAddress(b"glGetString")
+        if address and egl.eglMakeCurrent(display, None, None, context):
+            get_string = C.CFUNCTYPE(C.c_char_p, C.c_uint)(address)
+            return (get_string(GL_RENDERER) or b"unknown").decode(errors="replace")
+        return "unavailable"
+    finally:
+        egl.eglMakeCurrent(display, None, None, None)
+        egl.eglDestroyContext(display, context)
+
+
+def egl_formats():
+    egl = C.CDLL("libEGL.so.1")
+    egl.eglGetPlatformDisplay.restype = C.c_void_p
+    egl.eglGetPlatformDisplay.argtypes = [C.c_uint, C.c_void_p, C.c_void_p]
+    egl.eglInitialize.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
+    egl.eglGetProcAddress.restype = C.c_void_p
+    display = egl.eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, None, None)
+    major, minor = C.c_int(), C.c_int()
+    if not egl.eglInitialize(display, C.byref(major), C.byref(minor)):
+        raise SystemExit("EGL does not start")
+    print("GL renderer:", renderer(egl, display), flush=True)
+    formats = C.CFUNCTYPE(C.c_uint, C.c_void_p, C.c_int, C.c_void_p, C.c_void_p)(
+        egl.eglGetProcAddress(b"eglQueryDmaBufFormatsEXT"))
+    modifiers = C.CFUNCTYPE(C.c_uint, C.c_void_p, C.c_int, C.c_int, C.c_void_p, C.c_void_p, C.c_void_p)(
+        egl.eglGetProcAddress(b"eglQueryDmaBufModifiersEXT"))
+    count = C.c_int()
+    formats(display, 0, None, C.byref(count))
+    codes = (C.c_int * count.value)()
+    formats(display, count.value, codes, C.byref(count))
+    found = {}
+    for code in codes:
+        number = C.c_int()
+        modifiers(display, code, 0, None, None, C.byref(number))
+        external = (C.c_uint * max(number.value, 1))()
+        modifiers(display, code, number.value, (C.c_uint64 * max(number.value, 1))(), external, C.byref(number))
+        found[fourcc(code)] = (number.value, sum(external[:number.value]))
+    return found
+
+
+class Application(C.Structure):
+    _fields_ = [("sType", C.c_int), ("pNext", C.c_void_p), ("name", C.c_char_p), ("version", C.c_uint32),
+                ("engine", C.c_char_p), ("engineVersion", C.c_uint32), ("apiVersion", C.c_uint32)]
+
+
+class InstanceInfo(C.Structure):
+    _fields_ = [("sType", C.c_int), ("pNext", C.c_void_p), ("flags", C.c_uint32),
+                ("application", C.POINTER(Application)), ("layerCount", C.c_uint32), ("layers", C.c_void_p),
+                ("extensionCount", C.c_uint32), ("extensions", C.c_void_p)]
+
+
+class Modifier(C.Structure):
+    _fields_ = [("modifier", C.c_uint64), ("planes", C.c_uint32), ("features", C.c_uint32)]
+
+
+class ModifierList(C.Structure):
+    _fields_ = [("sType", C.c_int), ("pNext", C.c_void_p), ("count", C.c_uint32), ("list", C.POINTER(Modifier))]
+
+
+class FormatProperties2(C.Structure):
+    _fields_ = [("sType", C.c_int), ("pNext", C.c_void_p), ("linear", C.c_uint32), ("optimal", C.c_uint32),
+                ("buffer", C.c_uint32)]
+
+
+STRUCTURE_INSTANCE_INFO = 1
+STRUCTURE_FORMAT_PROPERTIES_2 = 1000059002
+STRUCTURE_MODIFIER_LIST = 1000158000
+VULKAN_1_1 = (1 << 22) | (1 << 12)
+VULKAN_FORMATS = (("B8G8R8A8_UNORM", 44), ("R8_UNORM", 9), ("R8G8_UNORM", 16),
+                  ("G8_B8R8_2PLANE_420_UNORM, NV12", 1000156003),
+                  ("G8_B8_R8_3PLANE_420_UNORM, I420", 1000156002),
+                  ("G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16, P010", 1000156010))
+
+
+def vulkan_modifiers():
+    vk = C.CDLL("libvulkan.so.1")
+    application = Application(0, None, b"dmabuf-formats", 0, None, 0, VULKAN_1_1)
+    info = InstanceInfo(STRUCTURE_INSTANCE_INFO, None, 0, C.pointer(application), 0, None, 0, None)
+    instance = C.c_void_p()
+    if vk.vkCreateInstance(C.byref(info), None, C.byref(instance)):
+        raise SystemExit("Vulkan does not start")
+    count = C.c_uint32()
+    vk.vkEnumeratePhysicalDevices(instance, C.byref(count), None)
+    if not count.value:
+        raise SystemExit("Vulkan found no device")
+    devices = (C.c_void_p * count.value)()
+    vk.vkEnumeratePhysicalDevices(instance, C.byref(count), devices)
+    vk.vkGetPhysicalDeviceFormatProperties2.argtypes = [C.c_void_p, C.c_int, C.c_void_p]
+    for name, number in VULKAN_FORMATS:
+        room = (Modifier * 64)()
+        modifiers = ModifierList(STRUCTURE_MODIFIER_LIST, None, len(room), room)
+        properties = FormatProperties2(STRUCTURE_FORMAT_PROPERTIES_2, C.addressof(modifiers), 0, 0, 0)
+        vk.vkGetPhysicalDeviceFormatProperties2(devices[0], number, C.byref(properties))
+        yield name, [room[i].modifier for i in range(modifiers.count)]
+
+
+def main():
+    found = egl_formats()
+    usable = sorted(name for name, (number, _) in found.items() if number)
+    bare = sorted(name for name, (number, _) in found.items() if not number)
+    print(f"EGL: {len(found)} formats")
+    print("  with modifiers:", " ".join(f"{name}({found[name][0]})" for name in usable))
+    print("  listed with none:", " ".join(bare))
+    print("  video, modifiers and how many of them are for external textures only:",
+          ", ".join(f"{name} {'{}/{}'.format(*found[name]) if name in found else 'not listed'}" for name in VIDEO))
+    print("Vulkan, first device, modifiers for each format:")
+    for name, modifiers in vulkan_modifiers():
+        print(f"  {name}: {len(modifiers)}", " ".join(f"0x{modifier:x}" for modifier in modifiers))
+
+
+if __name__ == "__main__":
+    main()

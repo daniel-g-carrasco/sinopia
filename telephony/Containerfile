@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Tumbleweed tools for a glibc Binder client and its native Binder test.
+FROM registry.opensuse.org/opensuse/tumbleweed@sha256:dc7670978c9c7067509b3cebbb64333ab9842c356e2d592212ba7c40db74d3a8
+RUN zypper -n --gpg-auto-import-keys refresh \
+    && zypper -n install --no-recommends gcc glib2-devel linux-glibc-devel make patch tar gzip \
+    && zypper -n clean --all

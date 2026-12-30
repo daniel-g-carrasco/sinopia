@@ -1,0 +1,95 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Linux 7.4. See docs/mainline-study.md.
+Modified by the Sinopia project on 2026-12-30.
+
+Use the DTB built for this Image at the raw arm64 entry point. Keep the
+Image header and the secondary CPU entry path intact. No external initrd.
+Apply the board's normal boot field before writing the download reason.
+
+--- a/arch/arm64/kernel/head.S
++++ b/arch/arm64/kernel/head.S
+@@ -82,6 +82,13 @@
+ 	 *  x20        primary_entry() .. __primary_switch()    CPU boot mode
+ 	 *  x21        primary_entry() .. start_kernel()        FDT pointer passed at boot in x0
+ 	 */
++	.pushsection ".rodata", "a"
++	.balign 8
++sinopia_fdt:
++	.incbin "/work/gts10fe.dtb"
++	.popsection
++
+ SYM_CODE_START(primary_entry)
++	adr_l	x0, sinopia_fdt
+ 	bl	record_mmu_state
+ 	bl	preserve_boot_args
+--- a/arch/arm64/kernel/pi/map_kernel.c
++++ b/arch/arm64/kernel/pi/map_kernel.c
+@@ -206,4 +206,8 @@
++	/* The embedded DTB already has an identity mapping in rodata. */
++	if (fdt >= (u64)__start_rodata && fdt < (u64)__inittext_begin)
++		return (void *)fdt;
++
+ 	/*
+ 	 * Map up to MAX_FDT_SIZE bytes, but avoid overlap with
+ 	 * the kernel image.
+ 	 */
+--- a/drivers/power/reset/syscon-reboot-mode.c
++++ b/drivers/power/reset/syscon-reboot-mode.c
+@@ -18,20 +18,41 @@
+ 	struct reboot_mode_driver reboot;
+ 	u32 offset;
+ 	u32 mask;
++	u32 normal_boot_field[3]; /* offset, mask and value */
+ };
+ 
+ static int syscon_reboot_mode_write(struct reboot_mode_driver *reboot,
+ 				    unsigned int magic)
+ {
+ 	struct syscon_reboot_mode *syscon_rbm;
++	const u32 *normal;
+ 	int ret;
++	u32 actual;
+ 
+ 	syscon_rbm = container_of(reboot, struct syscon_reboot_mode, reboot);
++	normal = syscon_rbm->normal_boot_field;
++
++	/* Clear the low-power boot state before publishing the new reason. */
++	if (normal[1]) {
++		ret = regmap_update_bits(syscon_rbm->map, normal[0], normal[1],
++					 normal[2]);
++		if (ret < 0)
++			dev_err(reboot->dev, "update normal boot field failed: %d\n", ret);
++	}
+ 
+ 	ret = regmap_update_bits(syscon_rbm->map, syscon_rbm->offset,
+ 				 syscon_rbm->mask, magic);
+ 	if (ret < 0)
+ 		dev_err(reboot->dev, "update reboot mode bits failed\n");
++
++	/* Show the PMU readback on the local console before reset. */
++	if (normal[1] && !ret) {
++		ret = regmap_read(syscon_rbm->map, syscon_rbm->offset, &actual);
++		if (ret < 0 || (actual & syscon_rbm->mask) != magic)
++			dev_err(reboot->dev, "reboot mode readback failed\n");
++		else
++			dev_info(reboot->dev, "reboot mode readback: %#x\n", actual);
++	}
+ 
+ 	return ret;
+ }
+@@ -59,6 +80,15 @@
+ 
+ 	of_property_read_u32(pdev->dev.of_node, "mask", &syscon_rbm->mask);
+ 
++	if (of_property_present(pdev->dev.of_node, "samsung,normal-boot-field")) {
++		ret = of_property_read_u32_array(pdev->dev.of_node,
++						  "samsung,normal-boot-field",
++						  syscon_rbm->normal_boot_field,
++						  ARRAY_SIZE(syscon_rbm->normal_boot_field));
++		if (ret)
++			return ret;
++	}
++
+ 	ret = devm_reboot_mode_register(&pdev->dev, &syscon_rbm->reboot);
+ 	if (ret)
+ 		dev_err(&pdev->dev, "can't register reboot mode\n");

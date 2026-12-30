@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0
+// SM-X526B, AYH3. Timed display test. See docs/mainline-study.md.
+/dts-v1/;
+#include "exynos8855.dtsi"
+#include "board.h"
+#include "trial.h"
+
+#define WIDTH 1440
+#define HEIGHT 2304
+#define STRIDE (WIDTH * 4)
+#define VIDEO_BASE 0xf6200000
+#define VIDEO_SIZE (STRIDE * HEIGHT)
+
+/ {
+	model = "Samsung Galaxy Tab S10 FE 5G (SM-X526B)";
+	compatible = "samsung,gts10fe", "samsung,exynos8855";
+	chassis-type = "tablet";
+
+	chosen {
+		bootargs = "console=tty0 loglevel=8 maxcpus=1 clk_ignore_unused consoleblank=0 panic=0 s3c2410_wdt.tmr_atboot=1";
+
+		framebuffer {
+			compatible = "simple-framebuffer";
+			memory-region = <&splash>;
+			width = <WIDTH>;
+			height = <HEIGHT>;
+			stride = <STRIDE>;
+			/* Inferred layout. Opaque alpha also works with XRGB. */
+			format = "a8r8g8b8";
+		};
+	};
+
+	/* Only the static low bank. Keep the kernel in the linear map. */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0 0x80000000 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/* Includes boot payloads, ECT and the secure camera pool. */
+		boot-reserved@80000000 {
+			reg = <0 0x80000000 0x20000000>;
+		};
+
+		/* Leave only 256 MiB at 0xa0000000 to the allocator.
+		 * Exclude the secure, coprocessor and debug areas together.
+		 */
+		reserved@b0000000 {
+			reg = <0 0xb0000000 (VIDEO_BASE - 0xb0000000)>;
+			no-map;
+		};
+
+		reserved@f6ea8000 {
+			reg = <0 (VIDEO_BASE + VIDEO_SIZE) (0x100000000 - VIDEO_BASE - VIDEO_SIZE)>;
+			no-map;
+		};
+
+		splash: framebuffer@f6200000 {
+			reg = <0 VIDEO_BASE VIDEO_SIZE>;
+			no-map;
+		};
+	};
+};
+
+&oscclk { clock-frequency = <76800000>; };
+
+&soc {
+	pmu: system-controller@11860000 {
+		compatible = "samsung,exynos991-pmu", "syscon", "simple-mfd";
+		reg = <PMU_BASE PMU_SIZE>;
+
+		reboot-mode {
+			compatible = "syscon-reboot-mode";
+			offset = <INFORM3>;
+			mode-download = <INFORM3_DOWNLOAD>;
+			samsung,normal-boot-field = <INFORM2 INFORM2_NORMAL_MASK INFORM2_NORMAL_VALUE>;
+		};
+
+		reboot {
+			compatible = "syscon-reboot";
+			offset = <PMU_SWRESET>;
+			value = <PMU_SWRESET_VALUE>;
+			/* Samsung tries PSCI (129) before the PMU trigger. */
+			priority = <PMU_RESET_PRIORITY>;
+		};
+	};
+
+	watchdog@10050000 {
+		compatible = "samsung,exynos8855-wdt";
+		reg = <WDT_BASE WDT_SIZE>;
+		interrupts = <GIC_SPI WDT_IRQ IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cmu_peris CLK_GOUT_PERIS_WDT0_PERIS_PCLK>, <&wdt_osc>;
+		clock-names = "watchdog", "watchdog_src";
+		samsung,cluster-index = <WDT_CLUSTER>;
+		samsung,syscon-phandle = <&pmu>;
+#if !TRIAL_WATCHDOG
+		status = "disabled";
+#endif
+	};
+};
+
+/ {
+	wdt_osc: clock-watchdog {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <WDT_SOURCE_HZ>;
+	};
+};
+
+/* The longer trial uses only TOP and PERIS for the watchdog clock. */
+#if !TRIAL_WATCHDOG
+&cmu_top { status = "disabled"; };
+&cmu_peris { status = "disabled"; };
+&sysreg_peris { status = "disabled"; };
+#endif
+&cmu_peric { status = "disabled"; };
+&cmu_usb { status = "disabled"; };
+&cmu_hsi { status = "disabled"; };
+&sysreg_peric { status = "disabled"; };
+&sysreg_usb { status = "disabled"; };
+&sysreg_hsi { status = "disabled"; };
+&pinctrl_alive { status = "disabled"; };
+&pinctrl_cmgp { status = "disabled"; };
+&pinctrl_peric { status = "disabled"; };
+&pinctrl_pericmmc { status = "disabled"; };
+&pinctrl_hsi_ufs { status = "disabled"; };
+&pinctrl_usi { status = "disabled"; };

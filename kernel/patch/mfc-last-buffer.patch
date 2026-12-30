@@ -1,0 +1,31 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+media: mfc: mark the empty frame that ends the stream as the last one
+
+At the end of a stream the decoder hands out an empty frame. Android's
+codec service knows it by the frame tag; the V4L2 stateful decoder interface
+marks it with V4L2_BUF_FLAG_LAST, after which videobuf2 answers EPIPE to
+DQBUF until the queue is restarted.
+
+Without the flag GStreamer takes the empty frames for frames too many
+("Decoder is producing too many buffers"), keeps queuing empty buffers to
+drain the decoder, and the pipeline never ends.
+---
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_isr.c b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_isr.c
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_isr.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_isr.c
+@@ -139,6 +139,12 @@
+ 	for (i = 0; i < ctx->dst_fmt->mem_planes; i++)
+ 		vb2_set_plane_payload(&dst_mb->vb.vb2_buf, i, 0);
+ 
++	/*
++	 * The empty frame that ends the stream, marked the way the V4L2
++	 * decoder interface does: after it DQBUF answers EPIPE until the
++	 * queue is restarted.
++	 */
++	dst_mb->vb.flags |= V4L2_BUF_FLAG_LAST;
+ 	dst_mb->vb.sequence = (++ctx->sequence);
+ 	dst_mb->vb.field = __mfc_handle_frame_field(core, ctx);
+ 	mfc_clear_mb_flag(dst_mb);

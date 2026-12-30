@@ -1,0 +1,236 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+media: mfc: the decoder's stop command
+
+The V4L2 stateful decoder interface ends a stream with VIDIOC_DECODER_CMD,
+V4L2_DEC_CMD_STOP: the decoder hands out every frame it still holds and
+then an empty one flagged as the last. Android's codec service says the
+same with a flag on its last source buffer, and that was the only way this
+driver knew. A client without the command has two fallbacks: GStreamer
+queues an empty buffer, which an earlier patch turned into that flag;
+FFmpeg stops the source queue, which for this driver is a flush, and then
+waits for ever for frames that will not come.
+
+The command does what the flag does. With the hardware lock held, so that
+nothing is on its way to the hardware, it marks the last source buffer
+still waiting; with none left it moves the instance to the state the mark
+would have brought it to, in which the remaining frames are asked for. It
+is refused before the first frame when nothing waits, and while a stream is
+spread over two cores; the client then falls back.
+
+V4L2_DEC_CMD_START is accepted while the decoder runs, where it has nothing
+to do. After a stop the queues have to be restarted, as after a seek.
+---
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.c b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.c
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.c
+@@ -1223,6 +1223,71 @@
+ 
+ }
+ 
++/* The source buffer queued last and not yet consumed, marked as the last of the stream. */
++static bool __mfc_core_mark_last_src_buf(struct mfc_ctx *ctx, struct mfc_core_ctx *core_ctx)
++{
++	struct mfc_buf_queue *queue = &ctx->src_buf_ready_queue;
++	struct mfc_buf *src_mb = NULL;
++	unsigned long flags;
++
++	spin_lock_irqsave(&ctx->buf_queue_lock, flags);
++	if (list_empty(&queue->head))
++		queue = &core_ctx->src_buf_queue;
++	if (!list_empty(&queue->head)) {
++		src_mb = list_last_entry(&queue->head, struct mfc_buf, list);
++		mfc_set_mb_flag(src_mb, MFC_FLAG_LAST_FRAME);
++	}
++	spin_unlock_irqrestore(&ctx->buf_queue_lock, flags);
++
++	return src_mb != NULL;
++}
++
++/*
++ * V4L2_DEC_CMD_STOP: decode what has been queued, hand out every frame, then
++ * the empty frame that ends the stream. Android says the same with a flag on
++ * its last source buffer, and that is what this does when a source buffer is
++ * still waiting. With none left the instance goes where that flag would have
++ * taken it, to the state in which the remaining frames are asked for. Done
++ * with the hardware lock held, so that no buffer is on its way to the
++ * hardware meanwhile: taking the lock also stops the NAL queue.
++ */
++int mfc_core_instance_dec_drain(struct mfc_core *core, struct mfc_ctx *ctx)
++{
++	struct mfc_core_ctx *core_ctx = core->core_ctx[ctx->num];
++	int ret;
++
++	ret = mfc_core_get_hwlock_ctx(core_ctx);
++	if (ret < 0) {
++		mfc_err("Failed to get hwlock\n");
++		return ret;
++	}
++
++	switch (core_ctx->state) {
++	case MFCINST_FINISHING:
++		ret = 0;
++		break;
++	case MFCINST_INIT:
++	case MFCINST_GOT_INST:
++	case MFCINST_HEAD_PARSED:
++		/* Nothing decoded yet: only a waiting buffer can carry the mark. */
++		ret = __mfc_core_mark_last_src_buf(ctx, core_ctx) ? 0 : -EBUSY;
++		break;
++	case MFCINST_RUNNING:
++		if (!__mfc_core_mark_last_src_buf(ctx, core_ctx))
++			mfc_change_state(core_ctx, MFCINST_FINISHING);
++		ret = 0;
++		break;
++	default:
++		ret = -EBUSY;
++		break;
++	}
++	mfc_debug(2, "[STREAM] decoder stop command, state %d, ret %d\n", core_ctx->state, ret);
++
++	mfc_core_release_hwlock_ctx(core_ctx);
++
++	return ret;
++}
++
+ int mfc_core_request_work(struct mfc_core *core, enum mfc_request_work work,
+ 		struct mfc_ctx *ctx)
+ {
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.h b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.h
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.h
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_core_ops.h
+@@ -22,6 +22,7 @@
+ int mfc_core_instance_init_buf(struct mfc_core *core, struct mfc_ctx *ctx);
+ void mfc_core_instance_q_flush(struct mfc_core *core, struct mfc_ctx *ctx);
+ void mfc_core_instance_finishing(struct mfc_core *core, struct mfc_ctx *ctx);
++int mfc_core_instance_dec_drain(struct mfc_core *core, struct mfc_ctx *ctx);
+ int mfc_core_request_work(struct mfc_core *core, enum mfc_request_work work,
+ 		struct mfc_ctx *ctx);
+ #if IS_ENABLED(CONFIG_EXYNOS_S2MPU)
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_v4l2.c b/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_v4l2.c
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_v4l2.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_dec_v4l2.c
+@@ -1886,6 +1886,49 @@
+ 	ctx->dst_fmt = fmt;
+ }
+ 
++/*
++ * The decoder commands of the V4L2 stateful decoder interface. Stop is the
++ * end of the stream. Start, which would resume after a stop, has nothing to
++ * do while the decoder runs and cannot be done after: the queues have to be
++ * restarted, as after a seek.
++ */
++static int mfc_dec_try_decoder_cmd(struct file *file, void *priv,
++				   struct v4l2_decoder_cmd *cmd)
++{
++	switch (cmd->cmd) {
++	case V4L2_DEC_CMD_STOP:
++		cmd->flags = 0;
++		cmd->stop.pts = 0;
++		return 0;
++	case V4L2_DEC_CMD_START:
++		cmd->flags = 0;
++		cmd->start.speed = 0;
++		cmd->start.format = V4L2_DEC_START_FMT_NONE;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int mfc_dec_decoder_cmd(struct file *file, void *priv,
++			       struct v4l2_decoder_cmd *cmd)
++{
++	struct mfc_ctx *ctx = fh_to_mfc_ctx(file->private_data);
++	int ret;
++
++	ret = mfc_dec_try_decoder_cmd(file, priv, cmd);
++	if (ret)
++		return ret;
++
++	if (cmd->cmd == V4L2_DEC_CMD_START)
++		return mfc_rm_query_state(ctx, EQUAL, MFCINST_RUNNING) ? 0 : -EBUSY;
++
++	if (!ctx->vq_src.streaming || !ctx->vq_dst.streaming)
++		return -EBUSY;
++
++	return mfc_rm_instance_dec_drain(ctx->dev, ctx);
++}
++
+ /* v4l2_ioctl_ops */
+ static const struct v4l2_ioctl_ops mfc_dec_ioctl_ops = {
+ 	.vidioc_querycap		= mfc_dec_querycap,
+@@ -1909,6 +1952,8 @@
+ 	.vidioc_s_ctrl			= mfc_dec_s_ctrl,
+ 	.vidioc_g_selection		= mfc_dec_g_selection,
+ 	.vidioc_g_ext_ctrls		= mfc_dec_g_ext_ctrls,
++	.vidioc_try_decoder_cmd		= mfc_dec_try_decoder_cmd,
++	.vidioc_decoder_cmd		= mfc_dec_decoder_cmd,
+ };
+ 
+ const struct v4l2_ioctl_ops *mfc_get_dec_v4l2_ioctl_ops(void)
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc_rm.c b/exynos/soc-series/s-android15/drivers/mfc/mfc_rm.c
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_rm.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_rm.c
+@@ -13,6 +13,7 @@
+ #include "mfc_rm.h"
+ 
+ #include "mfc_core_hwlock.h"
++#include "mfc_core_ops.h"
+ #include "mfc_core_intlock.h"
+ #include "mfc_core_reg_api.h"
+ #include "mfc_core_hw_reg_api.h"
+@@ -1821,6 +1822,40 @@
+ 	mfc_ctx_debug_leave();
+ }
+ 
++/*
++ * V4L2_DEC_CMD_STOP. Refused while the stream is spread over two cores (8K):
++ * the client then ends the stream the other way, with an empty buffer.
++ */
++int mfc_rm_instance_dec_drain(struct mfc_dev *dev, struct mfc_ctx *ctx)
++{
++	struct mfc_core *core;
++	int ret = -EBUSY;
++
++	mfc_get_corelock_ctx(ctx);
++
++	if (!IS_SINGLE_MODE(ctx)) {
++		mfc_ctx_debug(2, "[RM] no decoder stop command in op_mode %d\n", ctx->op_mode);
++		goto err_drain;
++	}
++
++	core = mfc_get_main_core(dev, ctx);
++	if (!core) {
++		mfc_ctx_err("[RM] There is no main core\n");
++		goto err_drain;
++	}
++
++	ret = mfc_core_instance_dec_drain(core, ctx);
++
++err_drain:
++	mfc_release_corelock_ctx(ctx);
++
++	/* Let the scheduler see the marked buffer, or the new state. */
++	if (!ret)
++		mfc_rm_request_work(dev, MFC_WORK_TRY, ctx);
++
++	return ret;
++}
++
+ void mfc_rm_instance_enc_stop(struct mfc_dev *dev, struct mfc_ctx *ctx,
+ 			unsigned int type)
+ {
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc_rm.h b/exynos/soc-series/s-android15/drivers/mfc/mfc_rm.h
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc_rm.h
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc_rm.h
+@@ -98,6 +98,7 @@
+ 			unsigned int type);
+ void mfc_rm_instance_enc_stop(struct mfc_dev *dev, struct mfc_ctx *ctx,
+ 			unsigned int type);
++int mfc_rm_instance_dec_drain(struct mfc_dev *dev, struct mfc_ctx *ctx);
+ int mfc_rm_subcore_seq_start(struct mfc_dev *dev, struct mfc_ctx *ctx);
+ int mfc_rm_instance_setup(struct mfc_dev *dev, struct mfc_ctx *ctx);
+ void mfc_rm_request_work(struct mfc_dev *dev, enum mfc_request_work work,

@@ -1,0 +1,406 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""sinopia-sensors: the tablet's sensor hub, offered to the desktop.
+
+Samsung's sensor hub driver (shub) exposes each sensor as an IIO device that carries one opaque
+record per reading, not the usual IIO channels, so iio-sensor-proxy cannot use it. This program
+reads those records and offers them on the system bus under the same name and interface as
+iio-sensor-proxy (net.hadess.SensorProxy), which is what GNOME listens to for screen rotation
+and automatic brightness. It takes the place of iio-sensor-proxy: only one of the two can run.
+
+    sinopia-sensors            run as the service
+    sinopia-sensors --print    no bus: print readings and the computed orientation
+
+A sensor is powered only while some program has claimed it.
+"""
+
+import fcntl
+import glob
+import math
+import os
+import struct
+import sys
+import time
+
+HUB = "/sys/class/sensors/ssp_sensor"
+BATCH = "/dev/batch_io"
+BATCH_MAGIC = 0xFC
+
+# name of the IIO device, sensor type in the driver, layout of a record (payload, then a
+# 64-bit timestamp), sampling period in milliseconds.
+ACCEL = ("accelerometer_sensor", 1, "<hhhq", 200)
+LIGHT = ("light_sensor", 5, "<Iq", 200)
+
+# The accelerometer follows Android's convention, in the panel's native (portrait) frame: x to
+# the right, y up, z out of the screen; the axis pointing at the sky reads +1 g.
+# QUARTER_TURNS rotates that frame, should the readings turn out to be relative to another edge.
+QUARTER_TURNS = 0
+FLAT = 0.42        # below this share of gravity in the screen plane, the tablet is lying down
+HYSTERESIS = 30    # degrees around each upright position within which the orientation changes
+GRAVITY = 4096     # what the accelerometer reads for 1 g
+STEADY = 0.25      # readings this far from 1 g are the hand moving the tablet, not the way it is held
+ROTATE_AFTER_S = 0.7   # how long a new orientation must last before the screen follows
+
+
+def write(path, value):
+    """Write to a sysfs file. The driver's store functions return odd lengths: ignore them."""
+    fd = os.open(path, os.O_WRONLY)
+    try:
+        os.write(fd, str(value).encode())
+    finally:
+        os.close(fd)
+
+
+def hub_running():
+    try:
+        with open(HUB + "/sensor_spec", "rb") as f:
+            f.read()
+        return True
+    except OSError:
+        return False
+
+
+def start_hub():
+    """Android starts the hub by telling it the filesystem (its firmware) is ready."""
+    if hub_running():
+        return
+    write(HUB + "/fs_ready", 1)
+    for _ in range(50):
+        if hub_running():
+            return
+        time.sleep(0.2)
+    raise RuntimeError("the sensor hub did not start")
+
+
+class Sensor:
+    def __init__(self, spec):
+        self.name, self.type, self.layout, self.period = spec
+        self.size = struct.calcsize(self.layout)
+        self.fd = None
+        self.dir = None
+        for d in glob.glob("/sys/bus/iio/devices/iio:device*"):
+            with open(d + "/name") as f:
+                if f.read().strip() == self.name:
+                    self.dir = d
+        self.present = self.dir is not None
+
+    def enabled(self):
+        with open(HUB + "/enable") as f:
+            return bool(int(f.read()) >> self.type & 1)
+
+    def power(self, on):
+        # The driver counts enables; a value of type * 10 + 1 adds one, type * 10 takes one away.
+        write(HUB + "/enable", self.type * 10 + (1 if on else 0))
+
+    def start(self):
+        if self.fd is not None:
+            return
+        for _ in range(8):          # leftovers of a previous run
+            if not self.enabled():
+                break
+            self.power(False)
+        try:
+            write(self.dir + "/buffer/enable", 0)
+        except OSError:
+            pass
+        write(self.dir + "/scan_elements/in_timestamp_en", 1)
+        write(self.dir + "/buffer/length", 16)
+        write(self.dir + "/buffer/enable", 1)
+        self.fd = os.open("/dev/" + os.path.basename(self.dir), os.O_RDONLY | os.O_NONBLOCK)
+        batch = os.open(BATCH, os.O_RDWR)
+        try:
+            # struct batch_config { s64 timeout; s64 delay; int flag; }, times in nanoseconds
+            fcntl.ioctl(batch, BATCH_MAGIC << 8 | self.type,
+                        struct.pack("<qqi4x", 0, self.period * 1000000, 0))
+        finally:
+            os.close(batch)
+        self.power(True)
+
+    def stop(self):
+        if self.fd is None:
+            return
+        self.power(False)
+        os.close(self.fd)
+        self.fd = None
+        try:
+            write(self.dir + "/buffer/enable", 0)
+        except OSError:
+            pass
+
+    def read(self):
+        """The latest complete record waiting, without its timestamp; None if there is none."""
+        last = None
+        while True:
+            try:
+                data = os.read(self.fd, self.size)
+            except BlockingIOError:
+                break
+            if len(data) != self.size:
+                break
+            last = struct.unpack(self.layout, data)[:-1]
+        return last
+
+
+def orientation(x, y, z, previous):
+    """Which edge of the screen is up, in iio-sensor-proxy's words."""
+    for _ in range(QUARTER_TURNS % 4):
+        x, y = -y, x
+    g = math.sqrt(x * x + y * y + z * z)
+    if abs(g / GRAVITY - 1) > STEADY or math.hypot(x, y) < FLAT * g:
+        return previous
+    angle = math.degrees(math.atan2(x, y))      # 0: top edge up; +90: right edge up
+    for name, centre in (("normal", 0), ("right-up", 90), ("bottom-up", 180), ("left-up", -90)):
+        if abs((angle - centre + 180) % 360 - 180) <= HYSTERESIS:
+            return name
+    return previous
+
+
+class Settled:
+    """A value that changes only after its replacement has lasted long enough.
+
+    GNOME turns the screen the moment it is told a new orientation; a tablet
+    is expected to wait and see that it is really held that way, as Android
+    does.
+    """
+
+    def __init__(self, value, patience):
+        self.value, self.patience = value, patience
+        self.candidate, self.since = value, 0.0
+
+    def step(self, now, reading):
+        if reading != self.candidate:
+            self.candidate, self.since = reading, now
+        if self.candidate != self.value and now - self.since >= self.patience:
+            self.value = self.candidate
+        return self.value
+
+
+# Ambient light as the desktop gets it. GNOME sets the backlight anew at every
+# value it is given, at once: fed with the raw readings, the screen flickers
+# with every passing shadow, and since the two sensors sit in the bezel, right
+# next to the panel, it may also chase its own light. So, as Android's automatic brightness does, the
+# level moves only after the light has stayed beyond a margin for some time,
+# sooner towards bright than towards dark, and then glides to the new value.
+LIGHT_SMOOTH_S = 1.0     # time constant of the running average of the readings
+LIGHT_BRIGHTER = 0.30    # share above the current level that counts as brighter
+LIGHT_DARKER = 0.40      # share below it that counts as darker
+LIGHT_MIN_STEP = 5.0     # lux; a smaller difference never counts
+LIGHT_BRIGHTER_S = 2.0   # how long the light must stay brighter
+LIGHT_DARKER_S = 5.0     # how long it must stay darker
+LIGHT_GLIDE_S = 2.0      # time taken to reach a new level
+LIGHT_TICK_MS = 200      # how often the level is worked out while somebody listens
+
+
+class LightLevel:
+    """Turns raw lux readings into the level offered to the desktop."""
+
+    def __init__(self):
+        self.average = None     # running average of the readings
+        self.target = None      # the level accepted last
+        self.level = None       # what is offered now, on its way to the target
+        self.heard = None       # time of the last reading
+        self.trend = 0          # +1 brighter than the target, -1 darker, 0 neither
+        self.trend_since = 0.0
+        self.glide_from = None
+        self.glide_since = 0.0
+
+    def step(self, now, lux=None):
+        """Take the time and, if there is one, a new reading; return the level."""
+        if lux is not None:
+            if self.average is None:
+                self.average = self.target = self.level = float(lux)
+            else:
+                weight = 1 - math.exp(-(now - self.heard) / LIGHT_SMOOTH_S)
+                self.average += weight * (lux - self.average)
+            self.heard = now
+        if self.average is None:
+            return None
+
+        if self.average > self.target + max(self.target * LIGHT_BRIGHTER, LIGHT_MIN_STEP):
+            trend, patience = 1, LIGHT_BRIGHTER_S
+        elif self.average < self.target - max(self.target * LIGHT_DARKER, LIGHT_MIN_STEP):
+            trend, patience = -1, LIGHT_DARKER_S
+        else:
+            trend, patience = 0, 0
+        if trend != self.trend:
+            self.trend, self.trend_since = trend, now
+        if trend and now - self.trend_since >= patience:
+            self.target, self.trend = self.average, 0
+            self.glide_from, self.glide_since = self.level, now
+
+        if self.level != self.target:
+            done = min(1.0, (now - self.glide_since) / LIGHT_GLIDE_S)
+            if self.glide_from > 0 and self.target > 0:     # equal ratios look like equal steps
+                self.level = self.glide_from * (self.target / self.glide_from) ** done
+            else:
+                self.level = self.glide_from + (self.target - self.glide_from) * done
+            if done >= 1.0:
+                self.level = self.target
+        return self.level
+
+
+def print_readings():
+    start_hub()
+    accel, light = Sensor(ACCEL), Sensor(LIGHT)
+    accel.start()
+    light.start()
+    where = "undefined"
+    try:
+        while True:
+            time.sleep(0.5)
+            a, l = accel.read(), light.read()
+            if a:
+                where = orientation(*a, where)
+                print("accel %6d %6d %6d  %s" % (*a, where), flush=True)
+            if l:
+                print("light %d lux" % l, flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        accel.stop()
+        light.stop()
+
+
+BUS_NAME = "net.hadess.SensorProxy"
+BUS_PATH = "/net/hadess/SensorProxy"
+INTERFACE = """
+<node>
+  <interface name="net.hadess.SensorProxy">
+    <method name="ClaimAccelerometer"/>
+    <method name="ReleaseAccelerometer"/>
+    <method name="ClaimLight"/>
+    <method name="ReleaseLight"/>
+    <method name="ClaimProximity"/>
+    <method name="ReleaseProximity"/>
+    <property name="HasAccelerometer" type="b" access="read"/>
+    <property name="AccelerometerOrientation" type="s" access="read"/>
+    <property name="AccelerometerTilt" type="s" access="read"/>
+    <property name="HasAmbientLight" type="b" access="read"/>
+    <property name="LightLevelUnit" type="s" access="read"/>
+    <property name="LightLevel" type="d" access="read"/>
+    <property name="HasProximity" type="b" access="read"/>
+    <property name="ProximityNear" type="b" access="read"/>
+  </interface>
+</node>
+"""
+
+
+def serve():
+    import signal
+    import gi
+    from gi.repository import Gio, GLib
+
+    start_hub()
+    sensors = {"Accelerometer": Sensor(ACCEL), "Light": Sensor(LIGHT)}
+    claims = {"Accelerometer": {}, "Light": {}, "Proximity": {}}   # kind -> {client: watch id}
+    watches = {}                                                    # kind -> GLib source id
+    values = {
+        "HasAccelerometer": GLib.Variant("b", sensors["Accelerometer"].present),
+        "AccelerometerOrientation": GLib.Variant("s", "undefined"),
+        "AccelerometerTilt": GLib.Variant("s", "undefined"),
+        "HasAmbientLight": GLib.Variant("b", sensors["Light"].present),
+        "LightLevelUnit": GLib.Variant("s", "lux"),
+        "LightLevel": GLib.Variant("d", 0.0),
+        "HasProximity": GLib.Variant("b", False),
+        "ProximityNear": GLib.Variant("b", False),
+    }
+    loop = GLib.MainLoop()
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+
+    def publish(name, variant):
+        if values[name] == variant:
+            return
+        values[name] = variant
+        bus.emit_signal(None, BUS_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                        GLib.Variant("(sa{sv}as)", ("net.hadess.SensorProxy", {name: variant}, [])))
+
+    facing = Settled("undefined", ROTATE_AFTER_S)
+
+    def on_accel(*_):
+        reading = sensors["Accelerometer"].read()
+        if reading:
+            held = facing.step(time.monotonic(), orientation(*reading, facing.candidate))
+            publish("AccelerometerOrientation", GLib.Variant("s", held))
+        return True
+
+    light = LightLevel()
+    ticks = {}                                                      # kind -> GLib source id
+
+    def offer_light(lux=None):
+        level = light.step(time.monotonic(), lux)
+        if level is not None:
+            publish("LightLevel", GLib.Variant("d", round(level, 1)))
+        return True
+
+    def on_light(*_):
+        reading = sensors["Light"].read()
+        if reading:
+            offer_light(reading[0])
+        return True
+
+    handlers = {"Accelerometer": on_accel, "Light": on_light}
+    # The light level also moves between readings: it waits, and it glides.
+    tickers = {"Light": (LIGHT_TICK_MS, offer_light)}
+
+    def update(kind):
+        sensor = sensors.get(kind)
+        if sensor is None or not sensor.present:
+            return
+        if claims[kind] and kind not in watches:
+            sensor.start()
+            watches[kind] = GLib.io_add_watch(sensor.fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN,
+                                              handlers[kind])
+            if kind in tickers:
+                ticks[kind] = GLib.timeout_add(*tickers[kind])
+        elif not claims[kind] and kind in watches:
+            GLib.source_remove(watches.pop(kind))
+            if kind in ticks:
+                GLib.source_remove(ticks.pop(kind))
+            sensor.stop()
+
+    def release(kind, client):
+        watch = claims[kind].pop(client, None)
+        if watch is not None:
+            Gio.bus_unwatch_name(watch)
+        update(kind)
+
+    def on_call(connection, sender, path, interface, method, parameters, invocation):
+        action, kind = ("Claim", method[5:]) if method.startswith("Claim") else ("Release", method[7:])
+        if action == "Claim" and sender not in claims[kind]:
+            claims[kind][sender] = Gio.bus_watch_name_on_connection(
+                bus, sender, Gio.BusNameWatcherFlags.NONE, None,
+                lambda _bus, name, kind=kind: release(kind, name))
+            update(kind)
+        elif action == "Release":
+            release(kind, sender)
+        invocation.return_value(None)
+
+    def on_get(connection, sender, path, interface, name):
+        return values[name]
+
+    node = Gio.DBusNodeInfo.new_for_xml(INTERFACE)
+    # PyGObject 3.52 renamed the call that takes Python functions.
+    register = getattr(bus, "register_object_with_closures2", bus.register_object)
+    register(BUS_PATH, node.interfaces[0], on_call, on_get, None)
+
+    def lost(*_):
+        print("sinopia-sensors: the name %s is taken or not allowed" % BUS_NAME, file=sys.stderr)
+        loop.quit()
+
+    Gio.bus_own_name_on_connection(bus, BUS_NAME, Gio.BusNameOwnerFlags.NONE, None, lost)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, lambda: loop.quit() or False)
+    try:
+        loop.run()
+    finally:
+        for sensor in sensors.values():
+            sensor.stop()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--print"]:
+        print_readings()
+    elif not sys.argv[1:]:
+        serve()
+    else:
+        sys.exit(__doc__)

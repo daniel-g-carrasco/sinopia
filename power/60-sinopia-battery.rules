@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Tells UPower that this battery has a charge limit and where it is: no level at which to
+# start ("_"), stop at 80%. UPower takes this from its hardware database, which only knows
+# computers by their DMI names; with it GNOME shows "Preserve Battery Health" in Settings,
+# Power, and UPower writes the limit to the kernel's charge_control_end_threshold, which our
+# patch gives Samsung's driver.
+SUBSYSTEM=="power_supply", KERNEL=="battery", ENV{CHARGE_LIMIT}="_,80"

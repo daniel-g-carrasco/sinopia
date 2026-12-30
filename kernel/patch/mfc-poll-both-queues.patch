@@ -1,0 +1,61 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+media: mfc: answer poll for both queues when both are asked about
+
+mfc_poll looked at the source queue whenever the caller asked about
+writing, and at the destination queue only otherwise. Android's codec
+service asks about one queue at a time. FFmpeg waits for a decoded frame
+with one poll for reading and writing together, and returns to feed the
+decoder when told there is room: with the old answer it was never told of
+a frame, queued packets until every destination buffer was full, and
+waited for ever.
+
+Both queues are now looked at when both are asked about. As in the
+kernel's mem2mem helper, a queue that is not running makes the answer an
+error only when the other is not running either.
+---
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc.c b/exynos/soc-series/s-android15/drivers/mfc/mfc.c
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc.c
+@@ -759,7 +759,10 @@
+ {
+ 	struct mfc_ctx *ctx = fh_to_mfc_ctx(file->private_data);
+ 	unsigned long req_events = poll_requested_events(wait);
+-	__poll_t ret = 0;
++	bool want_src = req_events & (POLLOUT | POLLWRNORM);
++	bool want_dst = req_events & (POLLIN | POLLRDNORM);
++	__poll_t src = 0, dst = 0;
++	__poll_t ret;
+ 
+ 	mfc_ctx_debug_enter();
+ 
+@@ -771,13 +774,23 @@
+ 		return EPOLLERR;
+ 	}
+ 
+-	if (req_events & (POLLOUT | POLLWRNORM)) {
++	/*
++	 * Android asks about one queue at a time. A standard client may ask
++	 * about both in one call, and has to hear of a decoded frame while
++	 * it also waits for room in the source queue.
++	 */
++	if (want_src) {
+ 		mfc_ctx_debug(2, "wait source buffer\n");
+-		ret = vb2_poll(&ctx->vq_src, file, wait);
+-	} else if (req_events & (POLLIN | POLLRDNORM)) {
++		src = vb2_poll(&ctx->vq_src, file, wait);
++	}
++	if (want_dst) {
+ 		mfc_ctx_debug(2, "wait destination buffer\n");
+-		ret = vb2_poll(&ctx->vq_dst, file, wait);
++		dst = vb2_poll(&ctx->vq_dst, file, wait);
+ 	}
++	ret = src | dst;
++	/* Asked about both, one queue that is not running is not an error. */
++	if (want_src && want_dst && !(src & dst & EPOLLERR))
++		ret &= ~EPOLLERR;
+ 
+ 	mfc_ctx_debug_leave();
+ 	return ret;

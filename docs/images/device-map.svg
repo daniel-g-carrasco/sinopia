@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 560 700" width="1120" height="1400" role="img" aria-labelledby="t d">
+  <title id="t">Where things are on the Samsung Galaxy Tab S10 FE 5G (SM-X526B)</title>
+  <desc id="d">Front view with the four edges unfolded, back view, and the tablet turned the four ways. One unit of the drawing is one millimetre. Two light sensors sit in the bezel: one 11 mm to the right of the front camera, one on the left short side, a little below the middle.</desc>
+  <!-- SPDX-License-Identifier: GPL-3.0-or-later
+       Units are millimetres: body 254.3 x 165.8, screen 234.8 x 146.7.
+       Places are read off the device layout in Samsung's user guide (SM-X52X_X62X, Rev. 1.2, page 5);
+       the two light sensors come from /sys/class/sensors/light_sensor/light_circle on the tablet. -->
+  <style>
+    text { font-family: Inter, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #2a2521; }
+    .h { font-size: 6px; font-weight: 700; letter-spacing: .7px; fill: #a8402d; }
+    .hs { font-size: 5.6px; fill: #756b62; }
+    .l { font-size: 6.6px; }
+    .s { font-size: 5.4px; fill: #756b62; }
+    .e { text-anchor: end; }
+    .m { text-anchor: middle; }
+    .lead { fill: none; stroke: #8a7f75; stroke-width: .45; }
+    .body { fill: #ece5d9; stroke: #2a2521; stroke-width: .8; }
+    .screen { fill: #fffdf9; stroke: #cfc5b6; stroke-width: .5; }
+    .strip { fill: #ded5c6; stroke: #2a2521; stroke-width: .5; }
+    .ink { fill: #2a2521; }
+    .snd { fill: #1d6b72; }
+    .sen { fill: #a8402d; stroke: #faf6ef; stroke-width: .6; }
+    .ant { fill: #a9741a; fill-opacity: .12; stroke: #a9741a; stroke-width: .6; stroke-dasharray: 2 1.4; }
+  </style>
+  <defs>
+    <g id="cam"><circle r="2.2" fill="#2a2521"/><circle r=".9" fill="#9fb2bb"/></g>
+    <g id="mini">
+      <rect x="-127.15" y="-82.9" width="254.3" height="165.8" rx="11" fill="#ece5d9" stroke="#2a2521" stroke-width="2.2"/>
+      <rect x="-117.4" y="-73.35" width="234.8" height="146.7" rx="2" fill="#fffdf9" stroke="#cfc5b6" stroke-width="1.4"/>
+      <rect x="-87" y="-89.5" width="17" height="6.6" rx="2" fill="#2a2521"/>
+      <rect x="-132.5" y="-66" width="5.5" height="22" rx="2" fill="#1d6b72"/>
+      <rect x="127" y="-66" width="5.5" height="22" rx="2" fill="#1d6b72"/>
+      <rect x="126.2" y="-12" width="7" height="24" rx="3" fill="#2a2521"/>
+      <circle cx="0" cy="-78.3" r="4.6" fill="#2a2521"/>
+      <circle cx="16" cy="-78.3" r="5" fill="#a8402d"/>
+      <circle cx="-122" cy="10.5" r="5" fill="#a8402d"/>
+    </g>
+  </defs>
+
+  <rect width="560" height="700" rx="6" fill="#faf6ef"/>
+  <text x="20" y="22" font-size="11" font-weight="700">Where things are on the tablet</text>
+  <text x="540" y="22" class="hs e">Samsung Galaxy Tab S10 FE 5G · SM-X526B</text>
+
+  <!-- Front, with the four edges unfolded -->
+  <text x="20" y="40" class="h">FRONT, WITH THE FOUR EDGES UNFOLDED</text>
+
+  <rect class="strip" x="153" y="80" width="254.3" height="6" rx="3"/>
+  <rect class="ink" x="194.3" y="80.9" width="14" height="4.2" rx="1.2"/>
+  <rect class="ink" x="218.3" y="80.9" width="22" height="4.2" rx="1.2"/>
+  <circle class="snd" cx="249.6" cy="83" r="1"/>
+  <circle class="ink" cx="318.3" cy="83" r=".8"/>
+  <text x="151" y="84.8" class="s e" font-size="5">top edge</text>
+
+  <rect class="strip" x="137" y="96" width="6" height="165.8" rx="3"/>
+  <rect class="snd" x="138.9" y="115.5" width="2.2" height="14" rx="1.1"/>
+  <circle class="snd" cx="140" cy="175.6" r="1"/>
+  <rect x="138.6" y="229" width="2.8" height="16" rx="1" fill="none" stroke="#2a2521" stroke-width=".6"/>
+  <text x="140" y="268" class="s m" font-size="5">left edge</text>
+
+  <rect class="strip" x="417.3" y="96" width="6" height="165.8" rx="3"/>
+  <rect class="snd" x="419.2" y="115.5" width="2.2" height="14" rx="1.1"/>
+  <rect class="ink" x="418.9" y="172.7" width="2.8" height="9" rx="1.4"/>
+  <text x="420.3" y="268" class="s m" font-size="5">right edge</text>
+
+  <rect class="strip" x="153" y="271.8" width="254.3" height="6" rx="3"/>
+  <circle class="ink" cx="276.15" cy="274.8" r=".9"/>
+  <circle class="ink" cx="280.15" cy="274.8" r=".9"/>
+  <circle class="ink" cx="284.15" cy="274.8" r=".9"/>
+  <text x="151" y="276.6" class="s e" font-size="5">bottom edge</text>
+
+  <rect class="body" x="153" y="96" width="254.3" height="165.8" rx="10"/>
+  <rect class="screen" x="162.75" y="105.55" width="234.8" height="146.7" rx="1.5"/>
+  <text x="280.15" y="177" class="m" font-size="8" fill="#756b62">Screen</text>
+  <text x="280.15" y="186" class="s m">10.9″ · 2304 × 1440 · touch and S Pen</text>
+  <use xlink:href="#cam" href="#cam" x="280.15" y="100.2"/>
+  <circle class="sen" cx="290.8" cy="98.3" r="2.1"/>
+  <circle class="sen" cx="159.45" cy="189.45" r="2.1"/>
+
+  <path class="lead" d="M131,50.6H249.6V81.6"/>
+  <path class="lead" d="M131,60.6H229.3V80.6"/>
+  <path class="lead" d="M131,70.6H201.3V80.6"/>
+  <text x="128" y="53" class="l e">Microphone</text>
+  <text x="128" y="63" class="l e">Volume keys</text>
+  <text x="128" y="73" class="l e">Power key · fingerprint reader</text>
+
+  <path class="lead" d="M433,55.6H280.15V97.6"/>
+  <path class="lead" d="M433,65.6H290.8V95.6"/>
+  <path class="lead" d="M433,75.6H318.3V81.8"/>
+  <text x="436" y="58" class="l">Front camera</text>
+  <text x="436" y="68" class="l" font-weight="700" fill="#a8402d">Light sensor, by the camera</text>
+  <text x="436" y="78" class="l">Air vent</text>
+
+  <path class="lead" d="M131,122.5H138.5"/>
+  <path class="lead" d="M131,175.6H138.7"/>
+  <path class="lead" d="M131,189.45H156.8"/>
+  <path class="lead" d="M131,237H138.2"/>
+  <text x="128" y="124.9" class="l e">Speaker</text>
+  <text x="128" y="174.6" class="l e">Microphone</text>
+  <text x="128" y="191.9" class="l e" font-weight="700" fill="#a8402d">Light sensor, short side</text>
+  <text x="128" y="239.4" class="l e">SIM and microSD tray</text>
+
+  <path class="lead" d="M433,122.5H422"/>
+  <path class="lead" d="M433,177.2H422.2"/>
+  <text x="436" y="124.9" class="l">Speaker</text>
+  <text x="436" y="179.6" class="l">USB-C</text>
+  <text x="436" y="186.6" class="s">charging, data, headphones</text>
+
+  <path class="lead" d="M280.15,278.4V283"/>
+  <text x="280.15" y="289.5" class="l m">Keyboard connector</text>
+
+  <!-- Back -->
+  <text x="20" y="314" class="h">BACK</text>
+  <text x="42" y="314" class="hs">seen from behind, so left and right are swapped</text>
+
+  <rect class="ink" x="320" y="348.4" width="22" height="1.8" rx=".6"/>
+  <rect class="ink" x="352" y="348.4" width="14" height="1.8" rx=".6"/>
+  <rect class="body" x="153" y="350" width="254.3" height="165.8" rx="10"/>
+  <rect class="ant" x="224" y="360.5" width="143" height="9" rx="4.5"/>
+  <rect class="ant" x="154.6" y="357" width="7" height="43" rx="2"/>
+  <rect class="ant" x="398.7" y="400" width="7" height="63" rx="2"/>
+  <rect class="ant" x="398.7" y="466" width="7" height="43" rx="2"/>
+  <circle cx="390.8" cy="365" r="5" fill="#2a2521"/>
+  <circle cx="390.8" cy="365" r="2.3" fill="#9fb2bb"/>
+  <circle class="snd" cx="377.5" cy="365" r="1"/>
+
+  <text x="280.15" y="424" class="m" font-size="6.4" font-weight="700" fill="#756b62">Inside, place not known</text>
+  <text x="280.15" y="434" class="s m">accelerometer and gyroscope (LSM6DSV) · compass (AK09918C)</text>
+  <text x="280.15" y="442.5" class="s m">cover sensors (hall) · four grip sensors (ISG6320)</text>
+
+  <path class="lead" d="M131,331.6H295.5V360.5"/>
+  <path class="lead" d="M131,378H154.6"/>
+  <text x="128" y="334" class="l e">S Pen rest (magnets)</text>
+  <text x="128" y="380.4" class="l e">Mobile antenna</text>
+
+  <path class="lead" d="M433,337.6H377.5V363.8"/>
+  <path class="lead" d="M433,365H396"/>
+  <path class="lead" d="M433,431.5H405.7"/>
+  <path class="lead" d="M433,487.5H405.7"/>
+  <text x="436" y="340" class="l">Microphone</text>
+  <text x="436" y="367.4" class="l">Rear camera</text>
+  <text x="436" y="433.9" class="l">Mobile antenna</text>
+  <text x="436" y="489.9" class="l">GPS antenna</text>
+
+  <!-- Turned the four ways -->
+  <text x="20" y="540" class="h">TURNED THE FOUR WAYS</text>
+  <text x="121" y="540" class="hs">the same marks, as seen from the front</text>
+
+  <use xlink:href="#mini" href="#mini" transform="translate(84 598) scale(.36)"/>
+  <use xlink:href="#mini" href="#mini" transform="translate(214 598) rotate(-90) scale(.36)"/>
+  <use xlink:href="#mini" href="#mini" transform="translate(346 598) rotate(180) scale(.36)"/>
+  <use xlink:href="#mini" href="#mini" transform="translate(476 598) rotate(90) scale(.36)"/>
+  <text x="84" y="656" class="l m">Landscape, camera up</text>
+  <text x="84" y="663.5" class="s m">as on the keyboard cover</text>
+  <text x="214" y="656" class="l m">Portrait, camera left</text>
+  <text x="214" y="663.5" class="s m">USB-C up</text>
+  <text x="346" y="656" class="l m">Landscape, camera down</text>
+  <text x="476" y="656" class="l m">Portrait, camera right</text>
+  <text x="476" y="663.5" class="s m">USB-C down</text>
+
+  <!-- Legend -->
+  <line x1="20" y1="672" x2="540" y2="672" stroke="#ded5c6" stroke-width=".5"/>
+  <circle class="sen" cx="23" cy="680.9" r="2.1"/>
+  <text x="28" y="683" class="s">light sensor</text>
+  <use xlink:href="#cam" href="#cam" x="68" y="680.9"/>
+  <text x="73" y="683" class="s">camera</text>
+  <rect class="snd" x="100" y="679.6" width="8" height="2.6" rx="1.3"/>
+  <text x="111" y="683" class="s">speaker, microphone</text>
+  <rect class="ink" x="170" y="679.6" width="8" height="2.6" rx="1.3"/>
+  <text x="181" y="683" class="s">key, port</text>
+  <rect class="ant" x="212" y="678.4" width="9" height="5" rx="1.5"/>
+  <text x="224" y="683" class="s">antenna, magnets</text>
+  <text x="540" y="683" class="s e">1 unit = 1 mm · after Samsung's user guide and the tablet's own driver</text>
+  <text x="540" y="691.5" class="s e" font-size="4.8">a drawing, not a blueprint</text>
+</svg>

@@ -1,0 +1,172 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-30.
+
+Build the AYH3 Exynos drivers against Android common 6.6.165.
+
+Use the kernel MIN and MAX macros and avoid the seqlock enum name.
+Remove unused little-endian bitmap copies. Check network device
+registration with the same API as the common RNDIS driver, while
+keeping the multipacket driver's registration lifetime.
+
+--- a/exynos/soc-series/s-android15/drivers/misc/samsung/scsc/mifintrbit.c
++++ b/exynos/soc-series/s-android15/drivers/misc/samsung/scsc/mifintrbit.c
+@@ -82,23 +82,6 @@
+ #endif
+ }
+ 
+-static void print_bitmaps(struct mifintrbit *intr)
+-{
+-
+-#if defined(CONFIG_SCSC_INDEPENDENT_SUBSYSTEM)
+-	unsigned long dst1, dst2;
+-
+-	bitmap_copy_le(&dst1, intr->bitmap_tohost, MIFINTRBIT_NUM_INT);
+-	bitmap_copy_le(&dst2, intr->bitmap_fromhost, MIFINTRBIT_NUM_INT);
+-#else
+-	unsigned long dst1, dst2, dst3;
+-
+-	bitmap_copy_le(&dst1, intr->bitmap_tohost, MIFINTRBIT_NUM_INT);
+-	bitmap_copy_le(&dst2, intr->bitmap_fromhost_wlan, MIFINTRBIT_NUM_INT);
+-	bitmap_copy_le(&dst3, intr->bitmap_fromhost_fxm_1, MIFINTRBIT_NUM_INT);
+-#endif
+-}
+-
+ #if defined(CONFIG_SCSC_INDEPENDENT_SUBSYSTEM)
+ static void mifiintrman_isr_wpan(int irq, void *data)
+ {
+@@ -113,7 +96,6 @@
+ 	spin_lock_irqsave(&intr->spinlock, flags);
+ 	irq_reg = intr->mif->irq_get(intr->mif, SCSC_MIF_ABS_TARGET_WPAN);
+ 
+-	print_bitmaps(intr);
+ 	for_each_set_bit(bit, &irq_reg, MIFINTRBIT_NUM_INT) {
+ 		if (intr->mifintrbit_irq_handler[bit] != mifintrbit_default_handler)
+ 			intr->mifintrbit_irq_handler[bit](bit, intr->irq_data[bit]);
+@@ -142,7 +124,6 @@
+ 	irq_reg = intr->mif->irq_get(intr->mif);
+ #endif
+ 
+-	print_bitmaps(intr);
+ 	for_each_set_bit(bit, &irq_reg, MIFINTRBIT_NUM_INT) {
+ 		if (intr->mifintrbit_irq_handler[bit] != mifintrbit_default_handler)
+ 			intr->mifintrbit_irq_handler[bit](bit, intr->irq_data[bit]);
+--- a/exynos/soc-series/s-android15/drivers/misc/samsung/scsc/client_test.c
++++ b/exynos/soc-series/s-android15/drivers/misc/samsung/scsc/client_test.c
+@@ -52,7 +52,7 @@
+ /* Delay after probe before starting mx140 when auto_start=2 */
+ #define SCSC_MX_BOOT_DELAY_MS 30000
+ 
+-static DEFINE_MUTEX(ss_lock);
++static DEFINE_MUTEX(service_test_lock);
+ 
+ /* char device entry declarations */
+ static dev_t        client_test_dev_t;
+@@ -88,7 +88,7 @@
+ {
+ 	int r;
+ 
+-	mutex_lock(&ss_lock);
++	mutex_lock(&service_test_lock);
+ 
+ 	if (!test->started) {
+ 		pr_info("mx140: already stopped\n");
+@@ -124,7 +124,7 @@
+ 	}
+ 	test->started = false;
+ done:
+-	mutex_unlock(&ss_lock);
++	mutex_unlock(&service_test_lock);
+ }
+ 
+ static bool open_start_services(struct scsc_mx *mx)
+@@ -134,7 +134,7 @@
+ 	int                 r;
+ 	bool		    ok;
+ 
+-	mutex_lock(&ss_lock);
++	mutex_lock(&service_test_lock);
+ 
+ 	if (test->started) {
+ 		pr_info("mx140: already started\n");
+@@ -205,7 +205,7 @@
+ 	test->started = true;
+ 	ok = true;
+ done:
+-	mutex_unlock(&ss_lock);
++	mutex_unlock(&service_test_lock);
+ 	return ok;
+ }
+ 
+--- a/exynos/soc-series/s-android15/drivers/misc/samsung/scsc/mx_cmd.c
++++ b/exynos/soc-series/s-android15/drivers/misc/samsung/scsc/mx_cmd.c
+@@ -28,7 +28,6 @@
+ 
+ #define PACKET_SIZE MXMGR_MESSAGE_PAYLOAD_SIZE
+ #define NUM_PACKET 10
+-#define MIN(a, b) (((a) < (b)) ? (a) : (b))
+ 
+ struct cmd_msg_packet {
+ 	char msg[PACKET_SIZE];
+--- a/exynos/soc-series/s-android15/drivers/net/wireless/scsc/nl80211_vendor.c
++++ b/exynos/soc-series/s-android15/drivers/net/wireless/scsc/nl80211_vendor.c
+@@ -121,7 +121,6 @@
+ #define MAX_SSID_LEN 100
+ #define SLSI_MAX_NUM_RING 10
+ 
+-#define MIN(a, b) (((a) < (b)) ? (a) : (b))
+ 
+ #ifdef CONFIG_SCSC_WLAN_ENHANCED_LOGGING
+ static int mem_dump_buffer_size;
+--- a/exynos/soc-series/s-android15/drivers/vision/npu/npu-session.c
++++ b/exynos/soc-series/s-android15/drivers/vision/npu/npu-session.c
+@@ -227,7 +227,6 @@
+ 	return largest;
+ }
+ 
+-#define MAX(a, b) ((a) > (b) ? (a) : (b))
+ static inline u32 __calc_imb_req_chunk_v2(struct npu_session *session, bool free)
+ {
+ 	u32 req_chunk_cnt, req_size;
+--- a/exynos/soc-series/s-android15/drivers/usb/gadget/function/f_rndis_mp.c
++++ b/exynos/soc-series/s-android15/drivers/usb/gadget/function/f_rndis_mp.c
+@@ -726,14 +726,13 @@
+ 	 * configurations are bound in sequence with list_for_each_entry,
+ 	 * in each configuration its functions are bound in sequence
+ 	 * with list_for_each_entry, so we assume no race condition
+-	 * with regard to rndis_opts->bound access
++	 * when registering the network device
+ 	 */
+-	if (!rndis_opts->bound) {
++	if (!rndis_opts->borrowed_net && !device_is_registered(&rndis_opts->net->dev)) {
+ 		mp_gether_set_gadget(rndis_opts->net, cdev->gadget);
+ 		status = mp_gether_register_netdev(rndis_opts->net);
+ 		if (status)
+ 			goto fail;
+-		rndis_opts->bound = true;
+ 	}
+ 
+ 	us = usb_gstrings_attach(cdev, rndis_strings,
+@@ -868,11 +867,11 @@
+ 	struct f_rndis_opts *opts;
+ 
+ 	opts = container_of(f, struct f_rndis_opts, func_inst);
+-	if (opts->bound)
++	if (device_is_registered(&opts->net->dev))
+ 		mp_gether_cleanup(netdev_priv(opts->net));
+ 	else
+ 		free_netdev(opts->net);
+-	opts->borrowed_net = opts->bound = true;
++	opts->borrowed_net = true;
+ 	opts->net = net;
+ }
+ EXPORT_SYMBOL_GPL(rndis_borrow_net);
+@@ -950,7 +949,7 @@
+ 
+ 	opts = container_of(f, struct f_rndis_opts, func_inst);
+ 	if (!opts->borrowed_net) {
+-		if (opts->bound)
++		if (device_is_registered(&opts->net->dev))
+ 			mp_gether_cleanup(netdev_priv(opts->net));
+ 		else
+ 			free_netdev(opts->net);

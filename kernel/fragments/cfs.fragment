@@ -1,0 +1,2 @@
+# Per-group CPU limit (systemd's CPUQuota, the containers' --cpus)
+CONFIG_CFS_BANDWIDTH=y

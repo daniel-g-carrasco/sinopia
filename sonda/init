@@ -1,0 +1,47 @@
+#!/system/bin/sh
+# First program started by the kernel in the probe boot image.
+#
+# It runs on top of the stock vendor_boot ramdisk, which already provides
+# /system/bin/sh, toybox and toolbox. PID 1 must never exit (the kernel would
+# panic and reboot), so all the real work is done by a child process and this
+# script only waits.
+
+export PATH=/system/bin
+
+. /sonda/common.sh
+
+/system/bin/sh /sonda/main.sh
+
+handover() {
+    if /system/bin/sh /sonda/handover.sh "$@" && cd "$HANDOVER_ROOT"; then
+        if mount -o move . /; then
+            exec chroot . "$HANDOVER_INIT"
+        fi
+        cd /
+        umount -l "$HANDOVER_ROOT"
+        rm -f "$HANDOVER_DONE"
+    fi
+    log "handover: could not move the root"
+}
+
+if [ -r "$USERDATA_READY" ]; then
+    read -r state < "$USERDATA_READY"
+    handover "$USERDATA_ROOT" "$state"
+    touch "$STAY_FILE"
+    /system/bin/sh "$USERDATA_SCRIPT" cancel
+    /system/bin/sh "$ALPINE_SCRIPT" resume &
+fi
+
+# Only process 1 can hand its place over. A directory written in
+# $HANDOVER_REQUEST is the system to hand over to; the request is taken once.
+# The system is moved over the root before entering it, the way an initramfs
+# leaves its place: entered with chroot alone, its programs would be refused
+# user namespaces by the kernel.
+while :; do
+    if [ -r $HANDOVER_REQUEST ]; then
+        read -r root < $HANDOVER_REQUEST
+        rm $HANDOVER_REQUEST
+        handover "$root"
+    fi
+    sleep $HANDOVER_POLL_S
+done

@@ -1,0 +1,395 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Decode an H.264 elementary stream with the tablet's hardware decoder, by hand.
+
+A test for the driver, not a player: it talks V4L2 to the decoder node the way
+a program would, one ioctl at a time, says what each answers, counts the frames
+that come out and can save one of them. It works in two ways:
+
+  --memory dmabuf   buffers from the system dma-heap, handed to the driver: what
+                    Android does, and what the stock driver accepts
+  --memory mmap     buffers allocated by the driver and mapped here: what
+                    GStreamer and FFmpeg do
+
+Usage: mfc-decode-test [--memory dmabuf|mmap] [--frames-memory dmabuf|mmap]
+                       [--device /dev/video6] [--frames N] [--save FRAME FILE]
+                       STREAM.h264
+
+--frames-memory chooses the frame buffers apart from the input buffers, which
+is how a fault is told from one queue to the other.
+
+The stream is H.264 in byte-stream format (Annex B), for example from
+  gst-launch-1.0 filesrc location=clip.mp4 ! qtdemux ! h264parse ! \
+      video/x-h264,stream-format=byte-stream ! filesink location=clip.h264
+A saved frame is raw NV12, luma plane then chroma plane, at the size printed.
+"""
+import argparse
+import ctypes
+import fcntl
+import mmap
+import os
+import select
+import sys
+import time
+import zlib
+from ctypes import c_int32, c_uint8, c_uint16, c_uint32, c_uint64, c_ulong, c_void_p
+
+CAPTURE, OUTPUT = 9, 10                 # V4L2_BUF_TYPE_VIDEO_{CAPTURE,OUTPUT}_MPLANE
+MEMORY = {"mmap": 1, "dmabuf": 4}
+H264 = int.from_bytes(b"H264", "little")
+NV12M = int.from_bytes(b"NM12", "little")
+MIN_BUFFERS_FOR_CAPTURE = 0x00980927
+BUF_FLAG_LAST = 0x00100000
+SEL_TGT_COMPOSE = 0x100
+STREAM_BUFFERS = 4
+STREAM_BUFFER_SIZE = 2 << 20
+EXTRA_FRAME_BUFFERS = 4
+HEAP = "/dev/dma_heap/system"
+QUIET_S = 3                             # no frame for this long after the last input: stop
+
+
+class PlaneFormat(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("sizeimage", c_uint32), ("bytesperline", c_uint32), ("reserved", c_uint16 * 6)]
+
+
+class PixFormat(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("width", c_uint32), ("height", c_uint32), ("pixelformat", c_uint32),
+                ("field", c_uint32), ("colorspace", c_uint32), ("plane_fmt", PlaneFormat * 8),
+                ("num_planes", c_uint8), ("flags", c_uint8), ("ycbcr_enc", c_uint8),
+                ("quantization", c_uint8), ("xfer_func", c_uint8), ("reserved", c_uint8 * 7)]
+
+
+class FormatUnion(ctypes.Union):
+    _fields_ = [("pix_mp", PixFormat), ("raw", c_uint8 * 200), ("align", c_void_p)]
+
+
+class Format(ctypes.Structure):
+    _fields_ = [("type", c_uint32), ("fmt", FormatUnion)]
+
+
+class PlaneMemory(ctypes.Union):
+    _fields_ = [("mem_offset", c_uint32), ("userptr", c_ulong), ("fd", c_int32)]
+
+
+class Plane(ctypes.Structure):
+    _fields_ = [("bytesused", c_uint32), ("length", c_uint32), ("m", PlaneMemory),
+                ("data_offset", c_uint32), ("reserved", c_uint32 * 11)]
+
+
+class Timeval(ctypes.Structure):
+    _fields_ = [("sec", ctypes.c_long), ("usec", ctypes.c_long)]
+
+
+class BufferMemory(ctypes.Union):
+    _fields_ = [("offset", c_uint32), ("userptr", c_ulong), ("planes", ctypes.POINTER(Plane)),
+                ("fd", c_int32)]
+
+
+class Buffer(ctypes.Structure):
+    _fields_ = [("index", c_uint32), ("type", c_uint32), ("bytesused", c_uint32),
+                ("flags", c_uint32), ("field", c_uint32), ("timestamp", Timeval),
+                ("timecode", c_uint8 * 16), ("sequence", c_uint32), ("memory", c_uint32),
+                ("m", BufferMemory), ("length", c_uint32), ("reserved2", c_uint32),
+                ("request_fd", c_int32)]
+
+
+class RequestBuffers(ctypes.Structure):
+    _fields_ = [("count", c_uint32), ("type", c_uint32), ("memory", c_uint32),
+                ("capabilities", c_uint32), ("flags", c_uint8), ("reserved", c_uint8 * 3)]
+
+
+class Control(ctypes.Structure):
+    _fields_ = [("id", c_uint32), ("value", c_int32)]
+
+
+class ExportBuffer(ctypes.Structure):
+    _fields_ = [("type", c_uint32), ("index", c_uint32), ("plane", c_uint32),
+                ("flags", c_uint32), ("fd", c_int32), ("reserved", c_uint32 * 11)]
+
+
+class Rectangle(ctypes.Structure):
+    _fields_ = [("left", c_int32), ("top", c_int32), ("width", c_uint32), ("height", c_uint32)]
+
+
+class Selection(ctypes.Structure):
+    _fields_ = [("type", c_uint32), ("target", c_uint32), ("flags", c_uint32),
+                ("r", Rectangle), ("reserved", c_uint32 * 9)]
+
+
+class HeapAllocation(ctypes.Structure):
+    _fields_ = [("len", c_uint64), ("fd", c_uint32), ("fd_flags", c_uint32),
+                ("heap_flags", c_uint64)]
+
+
+def request(direction, kind, number, structure):
+    return direction << 30 | ctypes.sizeof(structure) << 16 | ord(kind) << 8 | number
+
+
+WRITE, READ = 1, 2
+G_FMT = request(READ | WRITE, "V", 4, Format)
+S_FMT = request(READ | WRITE, "V", 5, Format)
+REQBUFS = request(READ | WRITE, "V", 8, RequestBuffers)
+QUERYBUF = request(READ | WRITE, "V", 9, Buffer)
+QBUF = request(READ | WRITE, "V", 15, Buffer)
+EXPBUF = request(READ | WRITE, "V", 16, ExportBuffer)
+DQBUF = request(READ | WRITE, "V", 17, Buffer)
+STREAMON = request(WRITE, "V", 18, c_int32)
+STREAMOFF = request(WRITE, "V", 19, c_int32)
+G_CTRL = request(READ | WRITE, "V", 27, Control)
+G_SELECTION = request(READ | WRITE, "V", 94, Selection)
+HEAP_ALLOC = request(READ | WRITE, "H", 0, HeapAllocation)
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def ask(device, name, code, argument):
+    """One ioctl, with its name and outcome on the line."""
+    try:
+        fcntl.ioctl(device, code, argument)
+    except OSError as error:
+        say(f"{name}: FAILED, {error.strerror} (errno {error.errno})")
+        raise SystemExit(1) from error
+
+
+def access_units(stream):
+    """Split a byte stream into pictures, each with the parameter sets and
+    other non-picture units that come before its first slice."""
+    starts = []
+    at = stream.find(b"\x00\x00\x01")
+    while at >= 0:
+        starts.append(at)
+        at = stream.find(b"\x00\x00\x01", at + 3)
+    units, begin, has_picture = [], None, False
+    for number, start in enumerate(starts):
+        kind = stream[start + 3] & 0x1F
+        slice_start = kind in (1, 5) and stream[start + 4] & 0x80   # first_mb_in_slice == 0
+        other = kind not in (1, 5)
+        if begin is None:
+            begin = start
+        elif has_picture and (slice_start or other):
+            units.append(stream[begin:start].rstrip(b"\x00"))
+            begin, has_picture = start, False
+        if kind in (1, 5):
+            has_picture = True
+    if begin is not None:
+        units.append(stream[begin:])
+    return [b"\x00" + unit for unit in units]
+
+
+class Queue:
+    """One of the decoder's two queues, with its buffers."""
+
+    def __init__(self, device, kind, memory):
+        self.device, self.kind, self.memory = device, kind, memory
+        self.name = "input" if kind == OUTPUT else "frames"
+        self.maps = []                  # per buffer, per plane: the mapping
+        self.fds = []                   # per buffer, per plane: the dma-buf, when ours
+        self.sizes = []
+
+    def allocate(self, count, sizes):
+        self.sizes = sizes
+        wanted = RequestBuffers(count=count, type=self.kind, memory=MEMORY[self.memory])
+        ask(self.device, f"REQBUFS {self.name} {self.memory} x{count}", REQBUFS, wanted)
+        say(f"REQBUFS {self.name}: {wanted.count} buffers")
+        for index in range(wanted.count):
+            maps, fds = [], []
+            if self.memory == "mmap":
+                planes = (Plane * len(sizes))()
+                buffer = Buffer(index=index, type=self.kind, memory=MEMORY["mmap"],
+                                length=len(sizes))
+                buffer.m.planes = planes
+                ask(self.device, f"QUERYBUF {self.name} {index}", QUERYBUF, buffer)
+                if index == 0:
+                    say(f"QUERYBUF {self.name}: plane lengths "
+                        f"{[plane.length for plane in planes]}")
+                for plane in planes:
+                    maps.append(mmap.mmap(self.device, plane.length, mmap.MAP_SHARED,
+                                          mmap.PROT_READ | mmap.PROT_WRITE,
+                                          offset=plane.m.mem_offset))
+            else:
+                with open(HEAP, "rb") as heap:
+                    for size in sizes:
+                        size = (size + 4095) & ~4095
+                        wish = HeapAllocation(len=size, fd_flags=os.O_RDWR | os.O_CLOEXEC)
+                        fcntl.ioctl(heap, HEAP_ALLOC, wish)
+                        fds.append(wish.fd)
+                        maps.append(mmap.mmap(wish.fd, size, mmap.MAP_SHARED,
+                                              mmap.PROT_READ | mmap.PROT_WRITE))
+            self.maps.append(maps)
+            self.fds.append(fds)
+        return wanted.count
+
+    def queue(self, index, used=None, stamp=0):
+        planes = (Plane * len(self.sizes))()
+        for number, plane in enumerate(planes):
+            plane.length = len(self.maps[index][number])
+            plane.bytesused = used[number] if used else 0
+            if self.memory == "dmabuf":
+                plane.m.fd = self.fds[index][number]
+        buffer = Buffer(index=index, type=self.kind, memory=MEMORY[self.memory],
+                        length=len(planes))
+        buffer.m.planes = planes
+        buffer.timestamp.sec = stamp
+        ask(self.device, f"QBUF {self.name} {index}", QBUF, buffer)
+
+    def dequeue(self):
+        planes = (Plane * 8)()
+        buffer = Buffer(type=self.kind, memory=MEMORY[self.memory], length=len(planes))
+        buffer.m.planes = planes
+        try:
+            fcntl.ioctl(self.device, DQBUF, buffer)
+        except BlockingIOError:
+            return None
+        return buffer, [plane.bytesused for plane in planes[:len(self.sizes)]]
+
+    def export(self, index, plane):
+        """The buffer as a dma-buf, the way a program hands a frame to the screen."""
+        wish = ExportBuffer(type=self.kind, index=index, plane=plane,
+                            flags=os.O_RDWR | os.O_CLOEXEC)
+        ask(self.device, f"EXPBUF {self.name} {index}/{plane}", EXPBUF, wish)
+        size = os.lseek(wish.fd, 0, os.SEEK_END)
+        os.close(wish.fd)
+        return size
+
+    def stream(self, on):
+        ask(self.device, f"STREAM{'ON' if on else 'OFF'} {self.name}",
+            STREAMON if on else STREAMOFF, c_int32(self.kind))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("stream")
+    parser.add_argument("--memory", choices=sorted(MEMORY), default="dmabuf")
+    parser.add_argument("--frames-memory", choices=sorted(MEMORY))
+    parser.add_argument("--device", default="/dev/video6")
+    parser.add_argument("--frames", type=int, default=0, help="stop after this many pictures in")
+    parser.add_argument("--save", nargs=2, metavar=("FRAME", "FILE"))
+    options = parser.parse_args()
+
+    with open(options.stream, "rb") as file:
+        units = access_units(file.read())
+    if options.frames:
+        units = units[:options.frames]
+    say(f"{len(units)} pictures in the stream, the largest {max(map(len, units))} bytes")
+
+    device = os.open(options.device, os.O_RDWR | os.O_NONBLOCK)
+    source = Queue(device, OUTPUT, options.memory)
+    frames = Queue(device, CAPTURE, options.frames_memory or options.memory)
+
+    wanted = Format(type=OUTPUT)
+    wanted.fmt.pix_mp.pixelformat = H264
+    wanted.fmt.pix_mp.num_planes = 1
+    wanted.fmt.pix_mp.plane_fmt[0].sizeimage = STREAM_BUFFER_SIZE
+    ask(device, "S_FMT input H264", S_FMT, wanted)
+    wanted = Format(type=CAPTURE)
+    wanted.fmt.pix_mp.pixelformat = NV12M
+    ask(device, "S_FMT frames NM12", S_FMT, wanted)
+
+    count = source.allocate(STREAM_BUFFERS, [STREAM_BUFFER_SIZE])
+    free = list(range(count))
+
+    def feed(number):
+        index = free.pop()
+        source.maps[index][0][:len(units[number])] = units[number]
+        source.queue(index, [len(units[number])], stamp=number)
+
+    feed(0)
+    source.stream(True)
+    say("the first picture is queued and the input queue runs: asking for the format")
+
+    found = Format(type=CAPTURE)
+    began = time.monotonic()
+    while True:                         # the driver answers "try again" while it parses
+        try:
+            fcntl.ioctl(device, G_FMT, found)
+            break
+        except OSError as error:
+            if error.errno != 11 or time.monotonic() - began > 5:
+                say(f"G_FMT frames: FAILED, {error.strerror} (errno {error.errno})")
+                return 1
+            time.sleep(0.05)
+    picture = found.fmt.pix_mp
+    sizes = [picture.plane_fmt[plane].sizeimage for plane in range(picture.num_planes)]
+    say(f"G_FMT frames: {picture.width}x{picture.height} "
+        f"{picture.pixelformat.to_bytes(4, 'little').decode()} planes {sizes} "
+        f"stride {picture.plane_fmt[0].bytesperline}")
+    # The buffer may have more rows than the picture: the compose rectangle
+    # says where the picture is.
+    inside = Selection(type=frames.kind, target=SEL_TGT_COMPOSE)
+    ask(device, "G_SELECTION compose", G_SELECTION, inside)
+    say(f"the picture inside: {inside.r.width}x{inside.r.height} at {inside.r.left},{inside.r.top}")
+    stride, rows = picture.plane_fmt[0].bytesperline, inside.r.top + inside.r.height
+    needed = Control(id=MIN_BUFFERS_FOR_CAPTURE)
+    ask(device, "G_CTRL MIN_BUFFERS_FOR_CAPTURE", G_CTRL, needed)
+    say(f"the decoder wants at least {needed.value} frame buffers")
+
+    count = frames.allocate(needed.value + EXTRA_FRAME_BUFFERS, sizes)
+    if frames.memory == "mmap":
+        say(f"EXPBUF frames: a dma-buf of {frames.export(0, 0)} bytes for the first luma plane")
+    for index in range(count):
+        frames.queue(index)
+    frames.stream(True)
+
+    # With buffers of the driver's own, an empty one after the last picture
+    # asks for the frames still inside, and an empty frame says they are out.
+    drains = options.memory == "mmap"
+    fed, out, stamps, checks, drained = 1, 0, [], set(), False
+    began = last = time.monotonic()
+    poller = select.poll()
+    poller.register(device, select.POLLIN | select.POLLOUT | select.POLLERR)
+    while time.monotonic() - last < QUIET_S:
+        poller.poll(200)
+        done = source.dequeue()
+        if done:
+            free.append(done[0].index)
+        while free and fed < len(units):
+            feed(fed)
+            fed += 1
+        if free and fed == len(units) and drains:
+            source.queue(free.pop(), [0], stamp=fed)
+            fed += 1
+            say("all pictures are in: an empty buffer queued to end the stream")
+        done = frames.dequeue()
+        if not done:
+            continue
+        buffer, used = done
+        last = time.monotonic()
+        if used[0]:
+            luma = frames.maps[buffer.index][0][:stride * rows]
+            checks.add(zlib.crc32(luma))
+            stamps.append(buffer.timestamp.sec)
+            if options.save and out == int(options.save[0]):
+                with open(options.save[1], "wb") as file:
+                    file.write(luma)
+                    file.write(frames.maps[buffer.index][1][:len(luma) // 2])
+                say(f"frame {out} saved: stride {stride}, height {rows}")
+            out += 1
+        elif fed > len(units):
+            drained = True
+            marked = "marked as the last one" if buffer.flags & BUF_FLAG_LAST else "NOT marked as the last one"
+            say(f"an empty frame came back, {marked}: the stream has ended")
+            break
+        frames.queue(buffer.index)
+    took = last - began
+    say(f"{min(fed, len(units))} pictures in, {out} frames out in {took:.2f} s"
+        + (f" ({out / took:.0f} frames per second)" if took > 0 else ""))
+    say(f"{len(checks)} different frames by checksum; timestamps come back "
+        f"{'in the order they went in' if stamps == sorted(stamps) else 'reordered'}, "
+        f"{len(set(stamps))} distinct, from {min(stamps, default='-')} to {max(stamps, default='-')}")
+    say(f"the first timestamps, as they came back: {stamps[:16]}")
+    twice = sorted({stamp for stamp in stamps if stamps.count(stamp) > 1})
+    never = sorted(set(range(len(units))) - set(stamps))
+    if twice or never:
+        say(f"timestamps that came back twice: {twice[:10]}; never: {never[:10]}")
+    source.stream(False)
+    frames.stream(False)
+    os.close(device)
+    return 0 if out and drained == drains and not twice else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

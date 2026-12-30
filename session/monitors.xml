@@ -1,0 +1,30 @@
+<!--
+  SPDX-License-Identifier: GPL-3.0-or-later
+  The scale GNOME starts with on the tablet's panel, for the login screen and for every user
+  who has not chosen another in Settings. GNOME itself picks 2, which leaves 720 points of
+  width: its own windows do not fit. It goes in /etc/xdg/.
+-->
+<monitors version="2">
+  <configuration>
+    <layoutmode>logical</layoutmode>
+    <logicalmonitor>
+      <x>0</x>
+      <y>0</y>
+      <scale>1.5</scale>
+      <primary>yes</primary>
+      <monitor>
+        <monitorspec>
+          <connector>DSI-1</connector>
+          <vendor>unknown</vendor>
+          <product>unknown</product>
+          <serial>unknown</serial>
+        </monitorspec>
+        <mode>
+          <width>1440</width>
+          <height>2304</height>
+          <rate>90.000</rate>
+        </mode>
+      </monitor>
+    </logicalmonitor>
+  </configuration>
+</monitors>

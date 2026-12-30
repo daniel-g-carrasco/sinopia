@@ -1,0 +1,2 @@
+# System V shared memory and semaphores (some X11 programs and databases)
+CONFIG_SYSVIPC=y

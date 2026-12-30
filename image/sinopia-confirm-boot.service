@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Confirm this Sinopia snapshot
+DefaultDependencies=no
+After=local-fs.target multi-user.target graphical.target
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/sinopia-confirm-boot
+TimeoutStartSec=150s

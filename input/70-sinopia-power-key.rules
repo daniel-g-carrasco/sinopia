@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The device of the power key (and of volume down), readable by whoever sits at the tablet:
+# sinopia-power-key runs in the session and listens to it. Before systemd's rule 73, which is
+# the one that grants what is tagged here.
+KERNEL=="event*", ATTRS{name}=="s2mpu15-power-keys", TAG+="uaccess"

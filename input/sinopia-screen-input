@@ -1,0 +1,89 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Touch and pen sleep while the tablet's screen is off.
+
+The touch controller is part of the panel: when the panel loses power it
+forgets its firmware. On Android the system tells Samsung's touch and pen
+drivers that the display went off or came on, by writing to their "enabled"
+files; the drivers then put the controllers to sleep, and on the way back the
+touch driver reloads the firmware at once.
+
+No Linux desktop does that. Without it a touch on the dark screen wakes the
+tablet, and after the screen comes back the touch is dead for several seconds,
+until the driver's fault recovery notices and reloads the firmware.
+
+This program watches the panel's power state and writes what Android writes.
+
+It also turns on what Android's settings call "touch sensitivity", meant for
+screen protectors: without it light touches and swipes with several fingers
+were missed on a tablet with a paper-feel film. The controller forgets the
+mode with its firmware, so it is set again each time the screen comes back.
+"""
+import glob
+import signal
+import sys
+import time
+
+PANEL = "/sys/class/drm/card*-DSI-*/dpms"      # "On" or "Off", kept by the kernel
+ENABLED = "/sys/devices/virtual/sec/{}/enabled"
+DEVICES = ("tsp", "sec_epen")                   # Samsung's names for touch and pen
+# What the drivers expect: "state,phase". State 1 is display off, 2 is on;
+# phase 0 comes before the change, 1 after it.
+ASLEEP = ("1,0", "1,1")
+AWAKE = ("2,0", "2,1")
+POLL_S = 0.1            # the kernel does not announce the change: look often
+TOUCH_COMMAND = "/sys/class/sec/tsp/cmd"        # Samsung's command file of the touch driver
+SENSITIVE = "glove_mode,1"                      # the driver's name for "touch sensitivity"
+
+
+def say(text):
+    print(f"sinopia-screen-input: {text}", flush=True)
+
+
+def screen_is_on(path):
+    with open(path) as state:
+        return state.read().strip() != "Off"
+
+
+def tell(messages):
+    for device in DEVICES:
+        for message in messages:
+            try:
+                with open(ENABLED.format(device), "w") as enabled:
+                    enabled.write(message)
+            except OSError as error:
+                say(f"{device}: {error}")
+
+
+def sensitive_touch():
+    try:
+        with open(TOUCH_COMMAND, "w") as command:
+            command.write(SENSITIVE)
+    except OSError as error:
+        say(f"touch sensitivity: {error}")
+
+
+def main():
+    panels = glob.glob(PANEL)
+    if not panels:
+        say("no panel found")
+        return 1
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    awake = True                    # the drivers start awake
+    sensitive_touch()
+    try:
+        while True:
+            on = screen_is_on(panels[0])
+            if on != awake:
+                tell(AWAKE if on else ASLEEP)
+                if on:
+                    sensitive_touch()
+                awake = on
+            time.sleep(POLL_S)
+    finally:
+        if not awake:
+            tell(AWAKE)             # never leave the tablet without touch
+
+
+if __name__ == "__main__":
+    sys.exit(main())

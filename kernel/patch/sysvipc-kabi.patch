@@ -1,0 +1,41 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+System V IPC without changing the shape of the process structure.
+
+CONFIG_SYSVIPC adds two fields in the middle of task_struct and shifts all those that
+follow: modules already built would read the wrong fields, and the kernel rejects them
+(the CRC of thousands of symbols changes). Android reserves eight 64-bit slots at the
+end of task_struct for additions of exactly this kind: the two fields (8 and 16 bytes)
+go in place of the first three reserved slots.
+
+--- a/kernel-6.6/include/linux/sched.h
++++ b/kernel-6.6/include/linux/sched.h
+@@ -1071,10 +1071,6 @@ struct task_struct {
+ 
+ 	struct nameidata		*nameidata;
+ 
+-#ifdef CONFIG_SYSVIPC
+-	struct sysv_sem			sysvsem;
+-	struct sysv_shm			sysvshm;
+-#endif
+ #ifdef CONFIG_DETECT_HUNG_TASK
+ 	unsigned long			last_switch_count;
+ 	unsigned long			last_switch_time;
+@@ -1521,9 +1517,15 @@ struct task_struct {
+ 	 */
+ 	struct callback_head		l1d_flush_kill;
+ #endif
++#if defined(CONFIG_SYSVIPC) && !defined(__GENKSYMS__)
++	/* in place of reserved slots 1 (8 bytes) and 2-3 (16 bytes) */
++	struct sysv_sem			sysvsem;
++	struct sysv_shm			sysvshm;
++#else
+ 	ANDROID_KABI_RESERVE(1);
+ 	ANDROID_KABI_RESERVE(2);
+ 	ANDROID_KABI_RESERVE(3);
++#endif
+ 	ANDROID_KABI_RESERVE(4);
+ 	ANDROID_KABI_RESERVE(5);
+ 	ANDROID_KABI_RESERVE(6);

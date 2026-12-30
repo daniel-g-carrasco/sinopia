@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Read before the distribution's presets: the first match decides.
+disable sshd.service
+# It flushes the nftables rules, and Samsung's kernel has no nftables: it can only fail.
+disable soft-reboot-cleanup.service

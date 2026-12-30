@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A unit of the user session, next to PipeWire.
+[Unit]
+Description=Sinopia: the speakers' and microphones' routes in the audio DSP
+After=pipewire.service
+BindsTo=pipewire.service
+
+[Service]
+ExecStart=/usr/libexec/sinopia-audio
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=pipewire.service

@@ -1,0 +1,12 @@
+# Environment to build Samsung's kernel for the Tab S10 FE off the tablet.
+# The compiler (AOSP's clang r510928) and the sources are mounted from outside.
+# Debian 13: with Fedora 44 the host tools of kernel 6.6 do not build (glibc 2.43,
+# OpenSSL without the "engine" headers); with Debian 12 pahole 1.24 cannot read the
+# debug information that clang 18 produces.
+FROM docker.io/library/debian:13
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        make bc bison flex gcc libc6-dev libssl-dev libelf-dev dwarves perl \
+        python3 cpio lz4 zstd xz-utils rsync gawk kmod git patch ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /work

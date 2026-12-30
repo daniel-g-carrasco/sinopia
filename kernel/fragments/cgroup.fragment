@@ -1,0 +1,3 @@
+# Limits on the number of processes and on device access, for containers
+CONFIG_CGROUP_PIDS=y
+CONFIG_CGROUP_DEVICE=y

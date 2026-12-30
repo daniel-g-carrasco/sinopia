@@ -1,0 +1,18 @@
+# Storage and the board devices it needs before a module archive is available.
+i2c-exynos5-ext.ko
+esca-mfd-bus.ko
+s2p_mfd.ko
+s2mpu15_mfd.ko
+s2mpu16_mfd.ko
+exynos-usi_v2.ko
+s2p_regulator.ko
+s2mpu15_regulator.ko
+s2mpu16_regulator.ko
+s2mpu15_pinctrl.ko
+s2mpu16_pinctrl.ko
+s2mpu15_key.ko
+ufs-exynos-core.ko
+dw_mmc-exynos-samsung.ko
+samsung_iommu_v9.ko
+# USB serial gives the probe a console if the archive cannot be used.
+dwc3-exynos-usb.ko

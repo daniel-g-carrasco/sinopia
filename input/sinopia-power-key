@@ -1,0 +1,193 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The power key turns the tablet's screen off and on.
+
+GNOME knows three things to do with a power key: suspend, power off, nothing.
+On a tablet the key is expected to turn the screen off, and on again. So GNOME
+is told to do nothing with it (50-sinopia-power.gschema.override) and this
+program, in the session, does the rest.
+
+A short press with the screen on: the shell is asked to show its curtain; it
+fades to black and the screen goes off a second later. When the user has the
+automatic lock on, the lock follows after the delay chosen in GNOME's settings
+(Privacy & Security, Screen Lock, "Automatic Screen Lock Delay"), the same
+delay GNOME applies when the screen goes off for idleness; with no delay the
+shell is asked to lock at once. The shell arms that delay only for idleness,
+so here it is this program that counts it. At the lock screen the shell has
+nothing more to do, and the screen is turned off directly.
+
+A press with the screen off turns it on, and does no more than that. The shell
+takes the key as the user coming back and lifts its black cover by itself: to
+the lock screen when it is locked, to the desktop when it is not. Asking it to
+stop its screen saver here (SetActive false) would also dismiss a real lock,
+without the password. That press must not send the screen straight back to
+sleep either.
+
+Holding the key is left alone: after a few seconds the tablet's power
+controller acts on its own.
+"""
+import glob
+import os
+import struct
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+KEY_DEVICE = "s2mpu15-power-keys"       # the kernel's name for the device
+EV_KEY, KEY_POWER = 1, 116
+EVENT = struct.Struct("llHHi")          # struct input_event on a 64-bit kernel
+SHORT_PRESS_S = 1.0                     # longer than this is not a tap
+JUST_WOKEN_S = 1.5                      # a press that woke the screen does not blank it
+DISPLAY = "org.gnome.Mutter.DisplayConfig"
+SCREEN_ON, SCREEN_OFF = 0, 3            # its PowerSaveMode
+RETRY_S = 2
+
+
+def say(text):
+    print(f"sinopia-power-key: {text}", flush=True)
+
+
+class PowerKey:
+    def __init__(self):
+        self.saver = self.proxy("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver")
+        self.display = self.proxy("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                                  DISPLAY)
+        self.display.connect("g-properties-changed", self.on_display_changed)
+        self.saver.connect("g-signal", self.on_saver_signal)
+        self.lock_timer = 0             # the lock that follows the curtain, when delayed
+        self.lock_settings = Gio.Settings.new("org.gnome.desktop.screensaver")
+        self.lockdown = Gio.Settings.new("org.gnome.desktop.lockdown")
+        # The screen's state as the display manager's signals told it. At a
+        # press it is compared with the state asked there and then (was_off).
+        mode = self.display.get_cached_property("PowerSaveMode")
+        self.screen_off = mode is not None and mode.unpack() != SCREEN_ON
+        self.woken_at = 0.0             # when the screen last came on
+        self.pressed_at = None
+        self.off_at_press = False
+        self.attach()
+
+    @staticmethod
+    def proxy(name, path, interface):
+        return Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None, name, path, interface, None)
+
+    def on_display_changed(self, _proxy, changed, _invalidated):
+        mode = changed.unpack().get("PowerSaveMode")
+        if mode is not None:
+            self.screen_off = mode != SCREEN_ON
+            if not self.screen_off:
+                self.woken_at = time.monotonic()
+
+    def was_off(self):
+        """Was the screen off when the key went down? Yes if either the last
+        signal or the display manager, asked now, says off. They differ for an
+        instant in two cases, and in both the press met a dark screen: GNOME
+        has just turned the screen on for this very press (the answer is newer
+        than the signal), or the screen has just gone off (the signal is still
+        on its way)."""
+        mode = self.display.call_sync(
+            "org.freedesktop.DBus.Properties.Get", GLib.Variant("(ss)", (DISPLAY, "PowerSaveMode")),
+            Gio.DBusCallFlags.NONE, -1, None)
+        return self.screen_off or mode.unpack()[0] != SCREEN_ON
+
+    def set_screen(self, mode):
+        self.display.call(
+            "org.freedesktop.DBus.Properties.Set",
+            GLib.Variant("(ssv)", (DISPLAY, "PowerSaveMode", GLib.Variant("i", mode))),
+            Gio.DBusCallFlags.NONE, -1, None, None)
+
+    def ask_saver(self, method, arguments=None):
+        self.saver.call(method, arguments, Gio.DBusCallFlags.NONE, -1, None, None)
+
+    def on_saver_signal(self, _proxy, _sender, signal, arguments):
+        """The curtain was lifted before the delay ran out: no lock."""
+        if signal == "ActiveChanged" and not arguments.unpack()[0]:
+            self.cancel_lock()
+
+    def cancel_lock(self):
+        if self.lock_timer:
+            GLib.source_remove(self.lock_timer)
+            self.lock_timer = 0
+
+    def lock_later(self):
+        self.lock_timer = 0
+        self.ask_saver("Lock")
+        return False
+
+    def turn_off(self):
+        curtain_down = self.saver.call_sync("GetActive", None, Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+        if curtain_down:
+            self.set_screen(SCREEN_OFF)
+            return
+        locks = (self.lock_settings.get_boolean("lock-enabled")
+                 and not self.lockdown.get_boolean("disable-lock-screen"))
+        delay = self.lock_settings.get_uint("lock-delay")
+        if locks and not delay:
+            self.ask_saver("Lock")
+            return
+        self.ask_saver("SetActive", GLib.Variant("(b)", (True,)))
+        if locks:
+            self.cancel_lock()
+            self.lock_timer = GLib.timeout_add_seconds(delay, self.lock_later)
+
+    def attach(self):
+        for name_file in glob.glob("/sys/class/input/event*/device/name"):
+            with open(name_file) as name:
+                if name.read().strip() != KEY_DEVICE:
+                    continue
+            node = "/dev/input/" + name_file.split("/")[4]
+            try:
+                descriptor = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError as error:    # the seat's permission may come a moment later
+                say(f"{node}: {error.strerror}; trying again")
+                break
+            GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, descriptor,
+                                  GLib.IO_IN | GLib.IO_HUP, self.on_events)
+            say(f"listening on {node}")
+            return False
+        GLib.timeout_add_seconds(RETRY_S, self.attach)
+        return False
+
+    def on_events(self, descriptor, condition):
+        if condition & GLib.IO_HUP:
+            os.close(descriptor)
+            GLib.timeout_add_seconds(RETRY_S, self.attach)
+            return False
+        try:
+            data = os.read(descriptor, EVENT.size * 32)
+        except BlockingIOError:
+            return True
+        for offset in range(0, len(data) - EVENT.size + 1, EVENT.size):
+            _sec, _usec, kind, code, value = EVENT.unpack_from(data, offset)
+            if kind == EV_KEY and code == KEY_POWER:
+                try:
+                    self.on_key(value)
+                except GLib.Error as error:     # the shell is not there: starting, or gone
+                    self.pressed_at = None
+                    say(f"press ignored: {error.message}")
+        return True
+
+    def on_key(self, value):
+        now = time.monotonic()
+        if value == 1:
+            self.pressed_at = now
+            self.off_at_press = self.was_off()
+            if self.off_at_press:
+                self.set_screen(SCREEN_ON)
+        elif value == 0 and self.pressed_at is not None:
+            held = now - self.pressed_at
+            self.pressed_at = None
+            just_woken = self.off_at_press or now - self.woken_at < JUST_WOKEN_S
+            if held < SHORT_PRESS_S and not just_woken:
+                self.turn_off()
+
+
+def main():
+    PowerKey()
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

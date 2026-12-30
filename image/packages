@@ -1,0 +1,102 @@
+# Aeon's KIWI image installs patterns-aeon-base. Its hard requirements include the
+# distribution kernel, firmware and UEFI boot tools. Keep the MicroOS base and list
+# the desktop portion explicitly, with the tablet's additions at the end.
+patterns-microos-base-zypper
+patterns-microos-selinux
+udev
+dbus-broker
+systemd-homed
+pam_pwquality
+snapper
+transactional-update
+gdm
+gdm-systemd
+gdm-branding-openSUSE
+gnome-shell
+gnome-session
+gnome-settings-daemon
+gnome-control-center
+gnome-control-center-goa
+gnome-control-center-users
+gnome-initial-setup
+gnome-keyring-pam
+gnome-online-accounts
+gnome-backgrounds
+# The logo Settings shows and the default background: recommended only, so name them.
+distribution-logos-openSUSE-icons
+wallpaper-branding-openSUSE
+# GNOME's first-run setup makes the first user an administrator by adding it to wheel, which openSUSE does
+# not create by itself; fudo is Aeon's stand-in for sudo, and its policy lets wheel members confirm
+# with their own password (root has none).
+system-group-wheel
+fudo
+fudo-policy-selfauth-wheel
+# Recommended only as well: GNOME Shell starts ibus-daemon for its on-screen keyboard and looks for the
+# accessibility bus, which Orca needs too.
+ibus
+at-spi2-core
+gnome-user-docs
+nautilus
+gvfs-backends
+gvfs-fuse
+glycin-loaders
+xdg-user-dirs-gtk
+xdg-desktop-portal
+xdg-desktop-portal-gnome
+xdg-desktop-portal-gtk
+flatpak
+adwaita-fonts
+dejavu-fonts
+google-noto-coloremoji-fonts
+google-noto-sans-fonts
+Mesa
+Mesa-dri
+Mesa-libEGL1
+Mesa-libGL1
+libvulkan1
+libvulkan_lvp
+NetworkManager
+NetworkManager-bluetooth
+ModemManager
+bluez
+pipewire
+pipewire-alsa
+pipewire-modules-0_3
+pipewire-pulseaudio
+wireplumber
+gstreamer
+gstreamer-utils
+gstreamer-plugin-pipewire
+gstreamer-plugins-base
+gstreamer-plugins-good
+gstreamer-plugins-bad
+gstreamer-plugins-ugly
+gstreamer-plugins-rs
+gstreamer-plugins-libav
+alsa-ucm-conf
+alsa-utils
+lv2-swh-plugins
+upower
+udisks2
+power-profiles-daemon
+iio-sensor-proxy
+cups
+cups-filters
+cups-pk-helper
+orca
+speech-dispatcher-module-espeak
+podman
+distrobox
+util-linux
+# Tools for the file systems of cards and sticks (udisks2 formats and checks with them), and for Wi-Fi tests.
+e2fsprogs
+exfatprogs
+iw
+python3-gobject
+epiphany
+showtime
+decibels
+vocalis
+ffmpeg
+gdb
+strace

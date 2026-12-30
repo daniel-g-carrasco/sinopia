@@ -1,0 +1,72 @@
+SPDX-License-Identifier: GPL-3.0-or-later AND BSD-3-Clause
+Source: libgbinder, pinned in sources.tsv. See ../LICENSES/libgbinder.txt.
+Modified by the Sinopia project on 2026-12-30.
+
+--- a/src/gbinder_servicemanager_aidl3.c
++++ b/src/gbinder_servicemanager_aidl3.c
+@@ -82,42 +82,39 @@
+     GBinderServiceManager* manager,
+     const GBinderIpcSyncApi* api)
+ {
+-    GPtrArray* list = g_ptr_array_new();
+     GBinderClient* client = manager->client;
++    GBinderServiceManagerAidlClass* klass = GET_THIS_CLASS(manager);
++    GBinderLocalRequest* req = gbinder_client_new_request(client);
+     GBinderRemoteReply* reply;
+-    GBinderLocalRequest* req = gbinder_client_new_request(client);
+-    GBinderServiceManagerAidlClass* klass = GET_THIS_CLASS(manager);
++    GBinderReader reader;
++    int status;
++    gint32 exception, count;
++    char** list = NULL;
+
+-    /*
+-     * Starting from Android 11, no `index` field is required but
+-     * only with `dump priority` field to request to list services.
+-     * As a result, a vector of strings which stands for service
+-     * list is given in the binder response.
+-     */
+     gbinder_local_request_append_int32(req, DUMP_FLAG_PRIORITY_ALL);
+     reply = gbinder_client_transact_sync_reply2(client,
+-        klass->list_services_transaction, req, NULL, api);
++        klass->list_services_transaction, req, &status, api);
++    gbinder_remote_reply_init_reader(reply, &reader);
++    if (!status && gbinder_reader_read_int32(&reader, &exception) &&
++        !exception && gbinder_reader_read_int32(&reader, &count) &&
++        count >= 0 && (gsize)count <= gbinder_reader_bytes_remaining(&reader) / 4) {
++        gint32 i;
+
+-    if (reply) {
+-        GBinderReader reader;
+-        gint32 count;
+-
+-        gbinder_remote_reply_init_reader(reply, &reader);
+-        gbinder_reader_read_int32(&reader, NULL /* status */);
+-        if (gbinder_reader_read_int32(&reader, &count)) {
+-            int i;
+-
+-            /* Iterate each service name */
+-            for (i = 0; i < count; i++) {
+-                g_ptr_array_add(list, gbinder_reader_read_string16(&reader));
++        list = g_new0(char*, (gsize)count + 1);
++        for (i = 0; i < count; i++) {
++            list[i] = gbinder_reader_read_string16(&reader);
++            if (!list[i]) {
++                break;
+             }
+         }
+-        gbinder_remote_reply_unref(reply);
++        if (i != count || !gbinder_reader_at_end(&reader)) {
++            g_strfreev(list);
++            list = NULL;
++        }
+     }
+-
++    gbinder_remote_reply_unref(reply);
+     gbinder_local_request_unref(req);
+-    g_ptr_array_add(list, NULL);
+-    return (char**)g_ptr_array_free(list, FALSE);
++    return list;
+ }
+
+ static

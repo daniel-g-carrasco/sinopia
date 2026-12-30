@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Sinopia: give the Bluetooth controller its address
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/sinopia-bluetooth
+
+[Install]
+WantedBy=multi-user.target

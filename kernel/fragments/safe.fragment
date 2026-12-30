@@ -1,0 +1,10 @@
+# What systemd, containers and Flatpak lack, and that does not touch the data structures
+CONFIG_USER_NS=y
+CONFIG_PID_NS=y
+CONFIG_POSIX_MQUEUE=y
+CONFIG_IPC_NS=y
+CONFIG_DEVTMPFS=y
+CONFIG_FHANDLE=y
+CONFIG_AUTOFS_FS=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# GNOME's defaults for this tablet. The power key is handled by sinopia-power-key (screen off
+# and on); GNOME would suspend, and suspend does not work on this kernel yet: the attempt
+# freezes the tablet for seven seconds and fails. For the same reason, no suspend when idle.
+[org.gnome.settings-daemon.plugins.power]
+power-button-action='nothing'
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'

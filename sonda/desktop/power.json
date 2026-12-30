@@ -1,0 +1,22 @@
+[
+  {
+    "name": "Spegni lo schermo",
+    "exec": "desktop screen off",
+    "icon": "/usr/local/share/desktop/screen-off.svg"
+  },
+  {
+    "name": "Riavvia",
+    "exec": "desktop leave",
+    "icon": "/usr/local/share/desktop/restart.svg"
+  },
+  {
+    "name": "Spegni",
+    "exec": "desktop leave poweroff",
+    "icon": "/usr/local/share/desktop/power-off.svg"
+  },
+  {
+    "name": "Modalità download",
+    "exec": "desktop leave download",
+    "icon": "/usr/local/share/desktop/download.svg"
+  }
+]

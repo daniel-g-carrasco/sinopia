@@ -1,0 +1,25 @@
+/* Bar of the probe session: buttons a finger can hit. */
+* {
+    font-family: "DejaVu Sans", "Font Awesome 7 Free";
+    font-size: 15px;
+    min-height: 0;
+}
+
+window#waybar {
+    background: #202020;
+    color: #e8e8e8;
+}
+
+#custom-apps,
+#custom-keyboard,
+#custom-close,
+#custom-power {
+    font-size: 20px;
+    min-width: 56px;
+}
+
+#clock,
+#network,
+#custom-battery {
+    padding: 0 12px;
+}

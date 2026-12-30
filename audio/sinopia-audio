@@ -1,0 +1,237 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The speakers' and microphones' routes in the tablet's audio DSP, for a
+PipeWire session.
+
+On Android the audio service does four things that no generic Linux sound
+server does for the ABOX DSP of the Exynos 1580:
+
+1. it sets the routes: a few hundred mixer controls, read from two files of the
+   vendor partition (mixer_paths.xml, mixer_gains.xml);
+2. it tells the DSP's inputs and outputs the format of the streams;
+3. while sound plays, it keeps two auxiliary streams open next to the one that
+   carries the sound: the amplifiers' reference (what the speaker protection in
+   the DSP listens to) and a muted playback;
+4. when sound starts, it hands the DSP the parameters of its sound effects.
+
+This program does the same for the sink declared in 50-sinopia-speaker.conf,
+by following its state in PipeWire: all four while the sink holds its device
+open. The microphones (50-sinopia-microphones.conf) only need 1 and 2, and
+have them for the whole session: their device does not open without its route.
+
+The speakers' route is taken away when the sink closes, as Android does, and
+not for tidiness. It closes a loop inside the DSP (the amplifiers' reference)
+that stays powered with no sound to carry, and a powered DSP refuses to let the
+tablet suspend ("abox: runtime suspend: -11", then the kernel gives up with
+"Operation not permitted"). The microphones' route powers nothing while their
+device is closed.
+
+For the same reason a suspend asked while one of the two devices is open is
+refused by the kernel, and PipeWire will not close a device that streams are
+using. So while either is open this program holds a lock against suspending,
+as Android does with its wake lock: the tablet keeps playing with the screen
+off, and whoever asks for a suspend is told why it does not happen.
+"""
+import json
+import signal
+import subprocess
+import sys
+
+CARD = "ExynosSound"
+MIXER_PATHS = "/usr/libexec/sinopia-mixer-paths"
+PCM_HOLD = "/usr/libexec/sinopia-pcm-hold"
+PATHS_FILE = "/vendor/etc/mixer_paths.xml"
+GAINS_FILE = "/vendor/etc/mixer_gains.xml"
+SINK = "sinopia-speaker"                # node.name in 50-sinopia-speaker.conf
+SOURCE = "sinopia-microphones"          # node.name in 50-sinopia-microphones.conf
+
+# What Android's audio service leaves in the mixer while the speakers play
+# music and while it records with both microphones. For each of the two: the
+# names of its route and of its gains in Android's files; the formats of the
+# DSP's inputs (RDMA) and outputs (WDMA), name: (rate, bits, channels, period
+# in frames, periods); and the controls that are in neither file.
+# RDMA0 is the input behind front end 103 and must match the sink, WDMA1 is the
+# output behind front end 120 (the microphones); the others carry the routes.
+DMA_FIELDS = ("Rate", "Width", "Channel", "Period", "Periods")
+SPEAKERS = {
+    "route": "media-speaker",
+    "gains": "gain-media-speaker",
+    "formats": {
+        "RDMA0": (48000, 24, 2, 960, 4),
+        "RDMA3": (48000, 32, 2, 240, 4),
+        "RDMA7": (48000, 32, 2, 240, 4),
+        "WDMA4": (48000, 32, 2, 240, 4),
+        "WDMA8": (48000, 16, 2, 480, 4),
+        "WDMA9": (48000, 32, 2, 240, 4),
+    },
+    "switches": (
+        ("ABOX RDMA6 Func", "Normal"),
+        ("ABOX RDMA7 Func", "Normal"),
+        ("ABOX SIFS1 OUT Switch", "on"),
+    ),
+}
+MICROPHONES = {
+    "route": "recording-dualmic",
+    "gains": "gain-recording-dualmic",
+    "formats": {"WDMA1": (48000, 24, 4, 96, 4)},
+    "switches": (("VTS Supported Mic Num", 2),),
+}
+# The parameters of the DSP's sound effects ("SoundAlive"), as Android's audio
+# service sends them when music starts on the speakers with its effects at
+# their defaults. In a listening test the speakers sounded better with them
+# than without. Android sends them at every start, and so does this program.
+EFFECTS = (
+    ("SA data", "1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,4,4,1,1,0,0,0,0,0"),
+    ("Audio DHA data", "0,0,0,0,0,0,0,0,0,0,0,0,0,1"),
+)
+# The auxiliary streams: (device node, direction, rate, format, channels,
+# period in frames, periods), as Android opens them.
+AUXILIARY = (
+    ("/dev/snd/pcmC0D128c", "c", 48000, "s16", 2, 240, 4),   # amplifier reference
+    ("/dev/snd/pcmC0D107p", "p", 48000, "s16", 2, 480, 4),   # muted playback
+)
+OPEN_STATES = ("running", "idle")       # a node holds its PCM device in both
+
+
+def say(text):
+    print(f"sinopia-audio: {text}", flush=True)
+
+
+def csets(lines):
+    """Apply "cset name='...' '...'" lines with one amixer."""
+    result = subprocess.run(["amixer", "-c", CARD, "-s", "-q"], input=lines, text=True,
+                            capture_output=True)
+    for line in result.stderr.splitlines():
+        say(f"amixer: {line}")
+
+
+def mixer_paths(*arguments):
+    return subprocess.run([MIXER_PATHS, *arguments], check=True, capture_output=True,
+                          text=True).stdout
+
+
+def route(use):
+    """The amixer lines of one use: its route, its gains, its formats, its switches."""
+    lines = [f"cset name='ABOX {dma} {field}' '{value}'"
+             for dma, values in use["formats"].items()
+             for field, value in zip(DMA_FIELDS, values)]
+    lines += [f"cset name='{name}' '{value}'" for name, value in use["switches"]]
+    return (mixer_paths(PATHS_FILE, "path", use["route"])
+            + mixer_paths(GAINS_FILE, "path", use["gains"]) + "\n".join(lines) + "\n")
+
+
+class Mixer:
+    """The mixer: the microphones' route always, the speakers' only when wanted."""
+
+    def __init__(self):
+        self.silent = mixer_paths(PATHS_FILE, "init") + route(MICROPHONES)
+        self.playing = self.silent + route(SPEAKERS)
+        self.speakers = None            # not known yet: an earlier session may have left anything
+
+    def set_speakers(self, wanted):
+        if wanted == self.speakers:
+            return
+        csets(self.playing if wanted else self.silent)
+        self.speakers = wanted
+        say(f"routes set: {MICROPHONES['route']}" + (f", {SPEAKERS['route']}" if wanted else ""))
+
+
+def set_effects():
+    csets("".join(f"cset name='{name}' {values}\n" for name, values in EFFECTS))
+
+
+class Speakers:
+    """What goes with an open sink: its route, the two auxiliary streams, and
+    the effects' parameters. The route comes first and goes last."""
+
+    def __init__(self, mixer):
+        self.mixer = mixer
+        self.processes = []
+        mixer.set_speakers(False)
+
+    def set(self, wanted):
+        if wanted:
+            self.mixer.set_speakers(True)
+            if not self.processes:
+                self.processes = [subprocess.Popen([PCM_HOLD, *map(str, stream)])
+                                  for stream in AUXILIARY]
+                set_effects()
+        else:
+            for process in self.processes:
+                process.terminate()
+            for process in self.processes:
+                process.wait()
+            self.processes = []
+            self.mixer.set_speakers(False)
+
+
+class StayAwake:
+    """The lock against suspending. It is systemd-inhibit's, held for as long
+    as the "cat" it runs has its input open: it goes if this program dies."""
+
+    def __init__(self):
+        self.process = None
+
+    def set(self, wanted):
+        if wanted and self.process is None:
+            self.process = subprocess.Popen(
+                ["systemd-inhibit", "--what=sleep", "--mode=block", "--who=Sinopia",
+                 "--why=Sound is playing or being recorded", "cat"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        elif not wanted and self.process is not None:
+            self.process.stdin.close()
+            self.process.wait()
+            self.process = None
+
+
+def objects(stream):
+    """The objects that "pw-dump --monitor" prints, array after array."""
+    decoder = json.JSONDecoder()
+    text = ""
+    for line in stream:
+        text += line
+        if line.rstrip() != "]":        # an array ends with a line of its own
+            continue
+        try:
+            array, _end = decoder.raw_decode(text.lstrip())
+        except json.JSONDecodeError:
+            continue                    # a "]" inside an object: read on
+        text = ""
+        yield from array
+
+
+def main():
+    speakers = Speakers(Mixer())
+    awake = StayAwake()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    monitor = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"],
+                               stdout=subprocess.PIPE, text=True)
+    names = {}                          # object id: name, for the two devices once seen
+    is_open = set()                     # the names of those that hold their device
+    try:
+        for item in objects(monitor.stdout):
+            info = item.get("info")
+            if info is None:            # an object went away
+                is_open.discard(names.pop(item.get("id"), None))
+            else:
+                if info.get("props", {}).get("node.name") in (SINK, SOURCE):
+                    names[item["id"]] = info["props"]["node.name"]
+                name = names.get(item.get("id"))
+                if name is None or "state" not in info:
+                    continue
+                if info["state"] in OPEN_STATES:
+                    is_open.add(name)
+                else:
+                    is_open.discard(name)
+            awake.set(bool(is_open))
+            speakers.set(SINK in is_open)
+    finally:
+        speakers.set(False)
+        awake.set(False)
+        monitor.terminate()
+    say("PipeWire went away")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

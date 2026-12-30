@@ -1,0 +1,40 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+media: mfc: do not open the secure nodes
+
+Beside the decoder and the encoder the driver registers "secure" nodes
+(s5p-mfc-dec-secure, s5p-mfc-enc-secure, s5p-mfc-enc-otf-secure), where
+Android decodes protected content into protected memory. Nothing in a Linux
+system can hand out that memory, and an instance opened there and given
+ordinary buffers makes the hardware read where it may not: the memory
+protection unit reports a fault ("S2MPU FAULT DETECTION ... TZMP2_MFC0 ...
+Access Permission fault") and the driver's handler resets the device at once
+(__mfc_dump_info_and_stop_hw, "WDTRESET right now!").
+
+Standard clients try every node. GStreamer registers a decoder for each, and
+for VP8 and VP9 the secure node's element sorts first at equal rank
+("v4l2video8vp9dec" before "v4l2vp9dec"), so playbin picked it and the tablet
+restarted in the middle of a film. Refuse the open instead.
+---
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc.c b/exynos/soc-series/s-android15/drivers/mfc/mfc.c
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc.c
+@@ -407,6 +407,16 @@
+ 
+ 	mfc_dev_debug(2, "mfc driver open called\n");
+ 
++	/*
++	 * The secure nodes work on protected memory, which only Android's
++	 * content protection hands out. An instance opened there and given
++	 * ordinary buffers makes the hardware break the memory protection
++	 * (S2MPU fault), which this driver answers by resetting the device.
++	 * Standard clients try every node and may well choose these.
++	 */
++	if (mfc_is_drm_node(mfc_get_node_type(file)))
++		return -ENODEV;
++
+ 	if (mutex_lock_interruptible(&dev->mfc_mutex))
+ 		return -ERESTARTSYS;
+ 

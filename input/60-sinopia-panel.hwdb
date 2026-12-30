@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Neither the pen driver nor the touch driver declares the resolution of its axes: libinput then
+# ignores the pen, and cannot tell where a finger is in millimetres. The panel is 147x235 mm:
+# 14680x23488 units for the pen (100 per mm), 1440x2304 for the touch (9.8 per mm; only whole
+# numbers are allowed). Axes 00 and 01 are X and Y, 35 and 36 the same for each finger.
+
+evdev:name:sec_e-pen:*
+ EVDEV_ABS_00=::100
+ EVDEV_ABS_01=::100
+
+evdev:name:sec_touchscreen:*
+ EVDEV_ABS_00=::10
+ EVDEV_ABS_01=::10
+ EVDEV_ABS_35=::10
+ EVDEV_ABS_36=::10

@@ -1,0 +1,92 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Seek through a film that GStreamer decodes with the hardware decoder.
+
+A test for what a player does and a run to the end does not: every seek stops
+the two queues of the decoder and starts them again. It prerolls, seeks to
+three places, then plays to the end, and says after each step where the
+pipeline is and how many frames came out of the decoder.
+
+Usage: gst-seek-test [--decode "qtdemux ! h264parse ! v4l2h264dec"]
+                     [--sink "fakesink sync=false"] [--playing] FILM
+
+--decode is what stands between the file and the sink; the last element is the
+decoder. --playing seeks while the film plays instead of while it is paused.
+A seek that never comes back is the failure this test was written for: run it
+under timeout.
+"""
+import argparse
+import sys
+import time
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+
+SEEKS_S = (5, 2, 8)
+STEP_TIMEOUT_S = 10
+END_TIMEOUT_S = 30
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--decode", default="qtdemux ! h264parse ! v4l2h264dec")
+    parser.add_argument("--sink", default="fakesink sync=false")
+    parser.add_argument("--playing", action="store_true")
+    parser.add_argument("film")
+    options = parser.parse_args()
+
+    Gst.init(None)
+    *before, decoder = [part.strip() for part in options.decode.split("!")]
+    pipeline = Gst.parse_launch(" ! ".join(
+        ["filesrc name=file", *before, f"{decoder} name=decoder", options.sink]))
+    pipeline.get_by_name("file").set_property("location", options.film)
+    frames = [0]
+
+    def count(_pad, _info):
+        frames[0] += 1
+        return Gst.PadProbeReturn.OK
+
+    pipeline.get_by_name("decoder").get_static_pad("src").add_probe(
+        Gst.PadProbeType.BUFFER, count)
+
+    def settled():
+        return pipeline.get_state(STEP_TIMEOUT_S * Gst.SECOND)[0].value_nick
+
+    failed = False
+    pipeline.set_state(Gst.State.PAUSED)
+    outcome = settled()
+    print(f"preroll: {outcome}", flush=True)
+    failed |= outcome != "success"
+    if options.playing:
+        pipeline.set_state(Gst.State.PLAYING)
+        time.sleep(1)
+    for target in SEEKS_S:
+        frames[0] = 0
+        accepted = pipeline.seek_simple(
+            Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT, target * Gst.SECOND)
+        outcome = settled()
+        if options.playing:
+            time.sleep(1)
+        position = pipeline.query_position(Gst.Format.TIME)[1] / Gst.SECOND
+        print(f"seek to {target} s: accepted {accepted}, {outcome}, now at {position:.2f} s, "
+              f"{frames[0]} frames since", flush=True)
+        failed |= not accepted or outcome != "success" or not frames[0]
+    frames[0] = 0
+    pipeline.set_state(Gst.State.PLAYING)
+    message = pipeline.get_bus().timed_pop_filtered(
+        END_TIMEOUT_S * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+    if message is None:
+        end = "NOT REACHED"
+    elif message.type == Gst.MessageType.ERROR:
+        end = f"ERROR, {message.parse_error()[0].message}"
+    else:
+        end = "reached"
+    print(f"end of the film: {end}, {frames[0]} frames after the last seek", flush=True)
+    pipeline.set_state(Gst.State.NULL)
+    return 1 if failed or end != "reached" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

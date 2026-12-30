@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Print what a core says about a crash: the signal, the libraries with their build ids,
+# the registers and the stack of every thread, the one that crashed first.
+# Usage: sinopia-backtrace [core]    without a core, lists the ones that are kept.
+# Addresses inside a stripped library are named afterwards, on the machine that built it,
+# from the copy that was not stripped: the build ids printed here say whether it is the same.
+# Stacks are cut at 64 frames, innermost first, with the 16 outermost after them: a crash by
+# recursion has thousands, and on a slow card walking them all takes longer than anyone waits.
+# For the same reason gdb is told not to fetch debug information from the network.
+set -eu
+cores=/var/lib/sinopia/cores
+if [ $# -eq 0 ]; then
+    ls -l --time-style=long-iso "$cores"
+    exit
+fi
+core=$1
+[ -r "$core" ] || { echo "sinopia-backtrace: cannot read $core" >&2; exit 1; }
+command -v gdb > /dev/null || { echo "sinopia-backtrace: gdb is not installed" >&2; exit 1; }
+# The program is named in the core itself.
+quiet='set debuginfod enabled off'
+program=$(gdb -batch -iex "$quiet" -ex 'info auxv' -core "$core" 2> /dev/null | sed -n 's/.*AT_EXECFN.*"\(.*\)"$/\1/p')
+# shellcheck disable=SC2016  # $_siginfo is gdb's variable
+gdb -batch -iex "$quiet" -core "$core" ${program:+"$program"} \
+    -ex 'print $_siginfo' \
+    -ex 'info registers' \
+    -ex 'bt 64' \
+    -ex 'bt -16' \
+    -ex 'info sharedlibrary' \
+    -ex 'thread apply all bt 64' 2>&1
+if command -v eu-unstrip > /dev/null; then
+    echo; echo "Build ids:"
+    eu-unstrip -n --core "$core"
+fi

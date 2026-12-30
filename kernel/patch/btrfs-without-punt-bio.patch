@@ -1,0 +1,34 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+btrfs without changing the shape of the block layer's structures.
+
+CONFIG_BTRFS_FS turns on CONFIG_BLK_CGROUP_PUNT_BIO by itself, and that adds two fields
+to struct blkcg_gq: the CRC of 56 block-layer symbols changes and the kernel rejects
+three vendor modules (ssg.ko, vendor_zram.ko, scsc_bt_16k.ko). The option only serves to
+start btrfs's compressed writes from the control group that asked for them: without it
+btrfs submits them directly, as it already does when the block control groups are off.
+
+--- a/kernel-6.6/fs/btrfs/Kconfig
++++ b/kernel-6.6/fs/btrfs/Kconfig
+@@ -2,7 +2,6 @@
+ 
+ config BTRFS_FS
+ 	tristate "Btrfs filesystem support"
+-	select BLK_CGROUP_PUNT_BIO
+ 	select CRYPTO
+ 	select CRYPTO_CRC32C
+ 	select LIBCRC32C
+--- a/kernel-6.6/fs/btrfs/bio.c
++++ b/kernel-6.6/fs/btrfs/bio.c
+@@ -465,7 +465,8 @@
+ 
+ 	btrfsic_check_bio(bio);
+ 
+-	if (bio->bi_opf & REQ_BTRFS_CGROUP_PUNT)
++	if (IS_ENABLED(CONFIG_BLK_CGROUP_PUNT_BIO) &&
++	    (bio->bi_opf & REQ_BTRFS_CGROUP_PUNT))
+ 		blkcg_punt_bio_submit(bio);
+ 	else
+ 		submit_bio(bio);

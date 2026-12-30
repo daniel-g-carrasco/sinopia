@@ -1,0 +1,847 @@
+program	type	path_or_name	use	android_provider_or_value	kit_status	source
+system_suspend	process	/system/bin/hw/android.system.suspend-service	wake locks	init early_hal, uid system, groups system wakelock, capabilities BLOCK_SUSPEND	missing: leave out	S/android.system.suspend-service.rc:1
+ewlogd	process	/system/bin/ewlogd	persist.log.ewlogd=1, disabled	init default, uid system, groups system, capabilities unspecified	missing: leave out	S/ewlogd.rc:1
+ewlogd	socket	/dev/socket/ewlogd	dgram+passcred 0666 system:system	init passes fd	missing: no daemon	S/ewlogd.rc:1
+imsd	process	/system/bin/imsd	IMS	init main, uid system, groups system radio net_raw inet net_admin, capabilities NET_RAW NET_ADMIN	missing: leave out	S/imsd.rc:1
+imsd	socket	/dev/socket/imsd	stream 0660 system:system	init passes fd	missing: no daemon	S/imsd.rc:1
+SMD-daemon	process	/system/bin/smdexe	router	init main, uid root, groups system radio inet net_raw, capabilities unspecified	missing: leave out	S/init.rilchip.slsi.rc:11
+DIAG-daemon	process	/system/bin/diagexe	diagnostics	init main, uid root, groups system radio inet net_raw sdcard_rw sdcard_r media_rw everybody, capabilities unspecified	missing: leave out (executable absent in inspected tree)	S/init.rilchip.slsi.rc:17
+at_distributor	process	/system/bin/at_distributor	factory test	init late_start, uid root, groups radio misc log system, capabilities unspecified	missing: leave out	S/init.rilcommon.rc:14
+DR-daemon	process	/system/bin/ddexe	diagnostics	init main, uid root, groups system radio inet net_raw, capabilities unspecified	missing: leave out	S/init.rilcommon.rc:19
+BCS-daemon	process	/system/bin/connfwexe	companion	init main, uid root, groups system shell radio inet net_raw, capabilities unspecified	missing: leave out	S/init.rilcommon.rc:24
+recover_radio	process	/vendor/bin/sh /system/etc/restart_radio_process.sh	netd restart, checks ro.vendor.use_data_netmgrd, disabled, oneshot	init main, uid root, groups radio, capabilities unspecified	missing: leave out	S/init.rilcommon.rc:34
+eris	process	/system/bin/eris	ePDG, disabled, oneshot	init main, uid system, groups system inet, capabilities NET_ADMIN NET_BIND_SERVICE NET_RAW	missing: leave out	S/init.rilepdg.rc:10
+eris	socket	/dev/socket/eris	stream 660 system:system	init passes fd	missing: no daemon	S/init.rilepdg.rc:10
+keystore2	process	/system/bin/keystore2 /data/misc/keystore	framework keys	init early_hal, uid keystore, groups keystore readproc log 5666 5678, capabilities unspecified	missing: leave out	S/keystore2.rc:9
+logd	process	/system/bin/logd	log collector	init default, uid logd, groups logd system package_info readproc, capabilities SYSLOG AUDIT_CONTROL	missing: leave out	S/logd.rc:1
+logd	socket	/dev/socket/logd	stream 0666 logd:logd	init passes fd	missing: no daemon	S/logd.rc:1
+logd	socket	/dev/socket/logdr	seqpacket 0666 logd:logd	init passes fd	missing: no daemon	S/logd.rc:1
+logd	socket	/dev/socket/logdw	dgram+passcred 0222 logd:logd	init passes fd	different: worker liblog to stderr	S/logd.rc:1
+logd-reinit	process	/system/bin/logd --reinit	logging reinit, disabled, oneshot	init default, uid logd, groups logd, capabilities unspecified	missing: leave out	S/logd.rc:14
+logd-auditctl	process	/system/bin/auditctl -r ${persist.logd.audit.rate:-5}	audit rate, disabled, oneshot	init default, uid logd, groups logd, capabilities AUDIT_CONTROL	missing: leave out	S/logd.rc:22
+multiclient-daemon	process	/system/bin/multiclientd -s ${ro.multisim.simslotcount}	when slot count matches ril.halservice.registered.slotN=true, disabled	init main, uid radio, groups radio cache inet misc log readproc sdcard_rw, capabilities unspecified	missing: leave out	S/multiclientd.rc:1
+netd	process	/system/bin/netd	framework networking	init main, uid root, groups root net_admin, capabilities CHOWN DAC_OVERRIDE DAC_READ_SEARCH FOWNER IPC_LOCK KILL NET_ADMIN NET_BIND_SERVICE NET_RAW SETUID SETGID	missing: leave out	S/netd.rc:1
+netd	socket	/dev/socket/dnsproxyd	stream 0660 root:inet	init passes fd	missing: no daemon	S/netd.rc:1
+netd	socket	/dev/socket/napproxyd	stream 0660 root:inet	init passes fd	missing: no daemon	S/netd.rc:1
+netd	socket	/dev/socket/mdns	stream 0660 root:system	init passes fd	missing: no daemon	S/netd.rc:1
+netd	socket	/dev/socket/fwmarkd	stream 0660 root:inet	init passes fd	missing: no daemon	S/netd.rc:1
+servicemanager	process	/system/bin/servicemanager	AIDL registry	init core animation, uid system, groups system readproc, capabilities unspecified	different: guest root with local access shim	S/servicemanager.rc:1
+cass	process	/vendor/bin/cass	post-fs-data, disabled	init core, uid system, groups radio wakelock system, capabilities BLOCK_SUSPEND	missing: leave out	V/cass.rc:1
+DM-daemon	process	/vendor/bin/dmd	diagnostics	init main, uid system, groups system radio media_rw sdcard_rw everybody, capabilities unspecified	missing: leave out	V/dmd.rc:2
+emservice	process	/vendor/bin/emservice	post-fs-data, disabled	init core, uid system, groups system, capabilities unspecified	missing: leave out	V/emservice.rc:1
+cpboot-daemon	process	/vendor/bin/cbd	stock ss310 boot command, class main	init main, uid root, groups radio cache inet misc audio sdcard_rw log sdcard_r shell system, capabilities unspecified	different: UID radio, zero caps, one attempt	V/init.baseband.rc:20
+charonservice	process	/system/vendor/bin/charon	vendor.charon.exec=1, disabled	init main, uid root, groups system, capabilities unspecified	missing: leave out (executable absent in inspected tree)	V/init.s5e8855.rc:581
+pktrouter	process	/system/vendor/bin/wfc-pkt-router	vendor.pktrouter=1, disabled	init main, uid root, groups system radio, capabilities unspecified	missing: leave out (executable absent in inspected tree)	V/init.s5e8855.rc:599
+network_config	process	/vendor/bin/secril_config_svc NetworkConfig	post-fs-data, disabled, oneshot	init default, uid radio, groups radio, capabilities unspecified	provided: forced once, 6 s	V/init.vendor.rilcommon.rc:16
+sim_config	process	/vendor/bin/secril_config_svc SimConfig	fs, before network_config, disabled, oneshot	init default, uid radio, groups radio, capabilities unspecified	provided: forced once, 6 s	V/init.vendor.rilcommon.rc:22
+vaultkeeper	process	/vendor/bin/vaultkeeperd	late-fs, disabled	init core, uid system, groups system, capabilities unspecified	missing: leave out	V/vaultkeeper_common.rc:2
+vaultkeeper_hal	process	/vendor/bin/vendor.samsung.hardware.security.vaultkeeper@2.0-service	late-fs, disabled	init early_hal, uid system, groups system, capabilities unspecified	missing: leave out (executable absent in inspected tree)	V/vaultkeeper_common.rc:8
+engmode_hal	process	/vendor/bin/vendor.samsung.hardware.security.engmode-service	engineering HAL	init early_hal, uid system, groups system, capabilities unspecified	missing: leave out	V/vendor.samsung.hardware.security.engmode-service.rc:1
+vaultkeeper_aidl	process	/vendor/bin/vendor.samsung.hardware.security.vaultkeeper-service	vault HAL	init early_hal, uid system, groups system, capabilities unspecified	missing: leave out	V/vendor.samsung.hardware.security.vaultkeeper-service.rc:1
+VC-daemon	process	/vendor/bin/vcd	telephony.lteOnCdmaDevice=1, disabled	init main, uid root, groups system, capabilities unspecified	missing: leave out (executable absent in inspected tree)	V/vendor.samsung.rilchip.slsi.rc:2
+ril-daemon	process	/vendor/bin/hw/rild	onrestart cpboot-daemon, cpboot-daemon5g and DIAG-daemon	init main, uid radio, groups radio cache inet misc audio log oem_2901 system drmrpc vpn readproc wakelock net_admin, capabilities BLOCK_SUSPEND NET_ADMIN NET_RAW SYS_ADMIN CHOWN SYS_TIME	different: radio only, zero caps, no restart	V/vendor.samsung.rild.rc:6
+vndservicemanager	process	/vendor/bin/vndservicemanager /dev/vndbinder	vendor C++ registry	init core, uid system, groups system readproc, capabilities unspecified	missing: leave out	V/vndservicemanager.rc:1
+hwservicemanager	process	/system/system_ext/bin/hwservicemanager	HIDL registry, disabled	init animation, uid system, groups system readproc, capabilities unspecified	missing: leave out	X/hwservicemanager.rc:1
+imsservice	package	/system/priv-app/imsservice	IMS application	Android framework	different: files visible, framework absent	S image directory
+EpdgService	package	/system/priv-app/EpdgService	Wi-Fi calling	Android framework	different: files visible, framework absent	S image directory
+ImsLogger	package	/system/priv-app/ImsLogger	IMS diagnostics	Android framework	different: files visible, framework absent	S image directory
+SecTelephonyProvider	package	/system/priv-app/SecTelephonyProvider	telephony storage	Android framework	different: files visible, framework absent	S image directory
+sehradiomanager	process	sehradiomanager	no service definition found	unconfirmed	missing: no launch proposed	S/V rc survey
+netmgrd	process	netmgrd	no service definition found	unconfirmed	missing: no launch proposed	S/V rc survey
+rfsd	process	rfsd	no service definition found	unconfirmed	missing: no launch proposed	S/V rc survey
+cpboot-daemon5g	process	cpboot-daemon5g	no service definition found	unconfirmed	missing: no launch proposed	S/V rc survey
+rild	library	/vendor/lib64/libcutils.so	DT_NEEDED	AYH3 image	provided: resolved	rild .dynamic, L
+rild	library	/system/lib64/liblog.so	DT_NEEDED	AYH3 image	provided: resolved	rild .dynamic, L
+rild	library	/vendor/lib64/libril_sem.so	DT_NEEDED	AYH3 image	provided: resolved	rild .dynamic, L
+rild	library	/vendor/lib64/libc++.so	DT_NEEDED	AYH3 image	provided: resolved	rild .dynamic, L
+rild	library	/apex/com.android.runtime/lib64/bionic/libc.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	rild .dynamic, L
+rild	library	/apex/com.android.runtime/lib64/bionic/libm.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	rild .dynamic, L
+rild	library	/apex/com.android.runtime/lib64/bionic/libdl.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	rild .dynamic, L
+cbd	library	/system/lib64/liblog.so	DT_NEEDED	AYH3 image	provided: resolved	cbd .dynamic, L
+cbd	library	/vendor/lib64/libcutils.so	DT_NEEDED	AYH3 image	provided: resolved	cbd .dynamic, L
+cbd	library	/apex/com.android.runtime/lib64/bionic/libc.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	cbd .dynamic, L
+cbd	library	/system/lib64/libselinux.so	DT_NEEDED	AYH3 image	provided: resolved	cbd .dynamic, L
+cbd	library	/vendor/lib64/libc++.so	DT_NEEDED	AYH3 image	provided: resolved	cbd .dynamic, L
+cbd	library	/apex/com.android.runtime/lib64/bionic/libm.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	cbd .dynamic, L
+cbd	library	/apex/com.android.runtime/lib64/bionic/libdl.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	cbd .dynamic, L
+secril_config_svc	library	/apex/com.android.runtime/lib64/bionic/libc.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	secril_config_svc .dynamic, L
+secril_config_svc	library	/vendor/lib64/libcutils.so	DT_NEEDED	AYH3 image	provided: resolved	secril_config_svc .dynamic, L
+secril_config_svc	library	/vendor/lib64/libsecnativefeature.so	DT_NEEDED	AYH3 image	provided: resolved	secril_config_svc .dynamic, L
+secril_config_svc	library	/vendor/lib64/libutils.so	DT_NEEDED	AYH3 image	provided: resolved	secril_config_svc .dynamic, L
+secril_config_svc	library	/system/lib64/liblog.so	DT_NEEDED	AYH3 image	provided: resolved	secril_config_svc .dynamic, L
+secril_config_svc	library	/vendor/lib64/libz.so	DT_NEEDED	AYH3 image	provided: resolved	secril_config_svc .dynamic, L
+secril_config_svc	library	/vendor/lib64/libsemnativecarrierfeature.so	DT_NEEDED	AYH3 image	provided: resolved	secril_config_svc .dynamic, L
+secril_config_svc	library	/vendor/lib64/libc++.so	DT_NEEDED	AYH3 image	provided: resolved	secril_config_svc .dynamic, L
+secril_config_svc	library	/apex/com.android.runtime/lib64/bionic/libm.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	secril_config_svc .dynamic, L
+secril_config_svc	library	/apex/com.android.runtime/lib64/bionic/libdl.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	secril_config_svc .dynamic, L
+libril_sem.so	library	/vendor/lib64/libbase.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/system/lib64/libbinder_ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/android.hardware.radio.config-V3-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/android.hardware.radio.data-V3-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/android.hardware.radio.messaging-V3-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/android.hardware.radio.modem-V3-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/android.hardware.radio.network-V3-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/android.hardware.radio.sap-V1-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/android.hardware.radio.sim-V3-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/android.hardware.radio.voice-V3-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/vendor.samsung.hardware.radio.bridge-V1-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/vendor.samsung.hardware.radio.data-V1-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/vendor.samsung.hardware.radio.messaging-V1-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/vendor.samsung.hardware.radio.network-V1-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/vendor.samsung.hardware.radio.sim-V1-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/libcutils.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/libhardware_legacy.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/system/lib64/liblog.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/librilutils.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/libutils.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/libfloatingfeature.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/vendor/lib64/libc++.so	DT_NEEDED	AYH3 image	provided: resolved	libril_sem.so .dynamic, L
+libril_sem.so	library	/apex/com.android.runtime/lib64/bionic/libc.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	libril_sem.so .dynamic, L
+libril_sem.so	library	/apex/com.android.runtime/lib64/bionic/libm.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	libril_sem.so .dynamic, L
+libril_sem.so	library	/apex/com.android.runtime/lib64/bionic/libdl.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	libril_sem.so .dynamic, L
+libsec-ril.so	library	/system/lib64/liblog.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libcutils.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libril_sem.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libnetutils.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libsqlite.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libhardware_legacy.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libcrypto.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/librilutils.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libxml2.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libz.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libutils.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libjsoncpp.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libVendorSemTelephonyProps.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libVendorSemDataProps.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libprotobuf-cpp-full-21.12.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libvkmanager_vendor.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libengmode_client.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libbase.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/system/lib64/libbinder_ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/vendor.samsung.hardware.radio.channel-V1-ndk.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libsecnativefeature.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libfloatingfeature.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libsemnativecarrierfeature.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/vendor/lib64/libc++.so	DT_NEEDED	AYH3 image	provided: resolved	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/apex/com.android.runtime/lib64/bionic/libc.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/apex/com.android.runtime/lib64/bionic/libm.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	libsec-ril.so .dynamic, L
+libsec-ril.so	library	/apex/com.android.runtime/lib64/bionic/libdl.so	DT_NEEDED	AYH3 image	different: two R06 mappings via runtime	libsec-ril.so .dynamic, L
+rild	dlopen	/vendor/lib64/libsec-ril.so	RIL_Init and optional RIL_SAP_Init	vendor	provided: separate list only	rild +4414/+4430/+444c
+Bionic	dlopen	/system/lib64/libnetd_client.so	network dispatch on first use	system	different: CFI at risk with duplicate libdl	NetdClient.cpp, __cfi_slowpath relocation
+linker	library	/apex/com.android.runtime/lib64/bionic/libc.so	transitive or runtime	AYH3 image	different: duplicate R06	L, six targets
+linker	library	/apex/com.android.runtime/lib64/bionic/libdl.so	transitive or runtime	AYH3 image	different: duplicate R06	L, six targets
+linker	library	/apex/com.android.runtime/lib64/bionic/libdl_android.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/apex/com.android.runtime/lib64/bionic/libm.so	transitive or runtime	AYH3 image	different: duplicate R06	L, six targets
+linker	library	/system/lib64/libapexsupport.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libbase.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libbinder.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libc++.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libcgrouprc.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libcutils.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libpackagelistparser.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libpcre2.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libprocessgroup.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libtinyxml2.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libutils.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libvintf.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libvndksupport.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/system/lib64/libz.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/vendor/lib64/android.hardware.radio-V3-ndk.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/vendor/lib64/android.system.suspend-V1-ndk.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/vendor/lib64/libbinder.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/vendor/lib64/libexpat.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/vendor/lib64/libhidlbase.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/vendor/lib64/libprocessgroup.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+linker	library	/vendor/lib64/vendor.samsung.hardware.radio-V1-ndk.so	transitive or runtime	AYH3 image	provided: resolved	L, six targets
+libril_sem.so	AIDL	android.hardware.radio.config.IRadioConfig/default	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:66
+libril_sem.so	AIDL	android.hardware.radio.data.IRadioData/slot1	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:67
+libril_sem.so	AIDL	android.hardware.radio.data.IRadioData/slot2	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:68
+libril_sem.so	AIDL	android.hardware.radio.messaging.IRadioMessaging/slot1	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:74
+libril_sem.so	AIDL	android.hardware.radio.messaging.IRadioMessaging/slot2	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:75
+libril_sem.so	AIDL	android.hardware.radio.modem.IRadioModem/slot1	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:77
+libril_sem.so	AIDL	android.hardware.radio.modem.IRadioModem/slot2	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:78
+libril_sem.so	AIDL	android.hardware.radio.network.IRadioNetwork/slot1	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:80
+libril_sem.so	AIDL	android.hardware.radio.network.IRadioNetwork/slot2	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:81
+libril_sem.so	AIDL	android.hardware.radio.sap.ISap/slot1	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:89
+libril_sem.so	AIDL	android.hardware.radio.sap.ISap/slot2	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:90
+libril_sem.so	AIDL	android.hardware.radio.sim.IRadioSim/slot1	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:86
+libril_sem.so	AIDL	android.hardware.radio.sim.IRadioSim/slot2	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:87
+libril_sem.so	AIDL	android.hardware.radio.voice.IRadioVoice/slot1	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:92
+libril_sem.so	AIDL	android.hardware.radio.voice.IRadioVoice/slot2	offer V3 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.radio_manifest_2_202404.xml, S service_contexts:93
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.bridge.ISehRadioBridge/slot1	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:39
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.bridge.ISehRadioBridge/slot2	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:40
+libsec-ril.so	AIDL	vendor.samsung.hardware.radio.channel.ISehRadioChannel/epdgd	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:42
+libsec-ril.so	AIDL	vendor.samsung.hardware.radio.channel.ISehRadioChannel/epdgd2	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:44
+libsec-ril.so	AIDL	vendor.samsung.hardware.radio.channel.ISehRadioChannel/imsd	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:41
+libsec-ril.so	AIDL	vendor.samsung.hardware.radio.channel.ISehRadioChannel/imsd2	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:43
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.data.ISehRadioData/slot1	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:45
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.data.ISehRadioData/slot2	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:46
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.messaging.ISehRadioMessaging/slot1	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:49
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.messaging.ISehRadioMessaging/slot2	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:50
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.network.ISehRadioNetwork/slot1	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:37
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.network.ISehRadioNetwork/slot2	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:38
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.sim.ISehRadioSim/slot1	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:47
+libril_sem.so	AIDL	vendor.samsung.hardware.radio.sim.ISehRadioSim/slot2	offer V1 as hal_radio_service	rild via servicemanager	provided: declaration and shim label, registration untested	vendor.samsung.hardware.sehradio_manifest_2_202404.xml, V service_contexts:48
+workers	loader	/system/bin/linker64	PT_INTERP via runtime APEX	system	provided: read-only	readelf -l, R
+workers	loader	/linkerconfig/ld.config.txt	namespace routing	linkerconfig	different: duplicate Bionic in vendor binaries	R write_config, L
+workers	loader	/apex/com.android.i18n/lib64/libandroidicu.so	system SQLite dependency	i18n APEX	provided: absent from six lists	system vs vendor libsqlite.so DT_NEEDED
+workers	loader	/trial/android-selinux.so	worker logger and crash handler	kit only	different: LD_PRELOAD	R, G, E
+workers	directory	/dev/__properties__	traverse 0711 root:root	init and Bionic	provided: init umask 022	R, R06
+workers	file	/dev/__properties__/property_info	read 0444 root:root	init	provided: check under 1001	R06, G
+workers	file	/dev/__properties__/properties_serial	read 0444 root:root	Bionic	provided: check under 1001	R06, G
+workers	file	/dev/__properties__/u:object_r:<type>:s0	read 0444 root:root, context-specific areas	Bionic	different: only mounted policy inputs	R, property_service.cpp
+workers	socket	/dev/socket/property_service	stream 0666 root:root, property writes	init	different: UID checked by shim	property_service.cpp, E
+init	socket	/dev/socket/property_service_for_system	stream 0660 root:system	init	provided: GID 1000 mapped	property_service.cpp, R
+init	file	/data/property/persistent_properties	atomic persist.* store	init	different: empty volatile store	R write_init_trial
+init	file	/vendor/etc/selinux/plat_sepolicy_vers.txt	202404	vendor	different: guest sees 27.0	R write_init_trial, R01
+servicemanager	file	/vendor/etc/vintf/manifest.xml	device target 202404 plus fragments	vendor	provided: read-only	V image, R
+servicemanager	directory	/vendor/etc/vintf/manifest	AIDL declarations	vendor	provided: read-only	V image, R
+servicemanager	directory	/system/etc/vintf	framework declarations	system	provided: read-only	S image, R
+servicemanager	file	/apex/apex-info-list.xml	active APEX fragments after ready	apexd	missing: no apexd	Apex.cpp:29-65
+servicemanager	file	/bootstrap-apex/apex-info-list.xml	early list if not ready	apexd	missing: ENOENT tolerated in AOSP	Apex.cpp:29-65
+servicemanager	file	/system/etc/selinux/plat_service_contexts	resolve standard service labels	system	provided: read-only	S image, E
+servicemanager	file	/vendor/etc/selinux/vendor_service_contexts	resolve Samsung service labels	vendor	provided: read-only	V image, E
+rild	device	/dev/binder	rw 0666 root:root, NDK AIDL	binderfs and ueventd	different: private 0660 root:radio	S ueventd.rc:48, H
+libengmode_client.so	device	/dev/vndbinder	vendor C++ default 0666 root:root	binderfs and ueventd	missing: optional, possible binder fallback	S ueventd.rc:50, ProcessState.cpp
+libhidlbase.so	device	/dev/hwbinder	HIDL transport 0666 root:root	binderfs and ueventd	missing: no direct radio registration	S ueventd.rc:49, L
+rild	Binder	manager	add and list	servicemanager	provided: local shim, verify radio add	R, E
+libhardware_legacy.so	Binder	android.system.suspend.ISystemSuspend/default	isDeclared then conditional wait	system_suspend	missing: find denied, expect wake-lock failure	S android.system.suspend-service.xml, ELF +4ffc/+5014
+libengmode_client.so	Binder	EngineeringModeService	conditional getServer	emservice candidate	missing: leave out	V vndservice_contexts, ELF +4140, libsec-ril +2b8e28
+rild	Binder	netd	no direct lookup identified	netd	missing: defer networking	S netd.rc, ELF imports
+rild	Binder	android.system.keystore2.IKeystoreService/default	no direct lookup identified	keystore2	missing: leave out	S android.system.keystore2-service.xml, ELF imports
+libvkmanager_vendor.so	socket	/dev/socket/vaultkeeper/vaultkeeper	conditional client, parent 0770 system:system	vaultkeeper candidate	missing: leave out	V vaultkeeper_common.rc, ELF string
+libsec-ril.so	socket	@VND_Multiclient	abstract stream server, optional numeric suffix	OemClientReceiver	different: isolated network, no peers	+226850/+2268cc
+libsec-ril.so	socket	@IPCDEBUG_UNIX_SOCKET	conditional abstract debug stream	IpcDebugIoChannel	different: keep diagnostics off	+4e9038/+3d4714
+libsec-ril.so	socket	@IPCDEBUG_UNIX_SOCKET2	conditional second debug stream	IpcDebugIoChannel	different: keep diagnostics off	+4e90d8/+3d4714
+multiclient-daemon	socket	Multiclient	OEM server name candidate	multiclientd	missing: downstream	multiclientd and libsecril-client strings
+multiclient-daemon	socket	Multiclient2	second OEM server name candidate	multiclientd	missing: downstream	multiclientd and libsecril-client strings
+rild	socket	/dev/socket/rild	legacy policy name only	no socket directive here	missing: do not create	V vendor_file_contexts, vendor.samsung.rild.rc
+rild	socket	/dev/socket/rild-debug	legacy debug policy name only	no socket directive here	missing: leave out	V vendor_file_contexts
+rild	directory	/data/vendor/secradio	rw 0770 radio:radio	init post-fs-data	provided: private	V init.vendor.rilcommon.rc:11, H
+workers	directory	/data/vendor/radio	extra private workspace	kit	different: 0770 radio:radio	H prepare_radio_data
+workers	directory	/mnt/vendor/efs	rw view 0771 radio:system on stock efs	init	different: RAM only, radio:radio	V init.s5e8855.rc:388-389, H
+workers	directory	/efs	stock sec_efs 0771 system:radio	init	different: aliases RAM efs, split views	V init.s5e8855.rc:379-380, S hw/init.rc:986-988, H
+libsec-ril.so	directory	/mnt/vendor/cpefs	optional 0771 radio:system	init	missing: do not mount real media	V fstab.s5e8855:31, Nv::isSecureEfsMounted
+libsec-ril.so	directory	/efs/imei	0775 root:radio	init	different: wrong backing, never import identity	S init.rilcommon.rc
+workers	file	/mnt/vendor/efs/factory.prop	read slot field 0600 radio:radio	factory, init adjusts	different: if present, private copy	V init.baseband.rc, SimConfig +4194
+workers	file	/mnt/vendor/efs/telephony.prop	network defaults and updates	vendor configuration	different: private 0600 radio:radio if present	NetworkConfig +4350, libsec-ril +332a24, H
+workers	file	/mnt/vendor/efs/nv_data.bin	NV validation and RFS, 1 MiB expected	factory and vendor	different: private 0600 radio:radio	H check_efs_nv, Nv::Init, cbd +105cc
+cbd	file	/mnt/vendor/efs/nv_data_temp.bin	possible replacement	cbd	different: RAM only, 0600 radio:radio if present	cbd string, H
+cbd	file	/efs/factory.prop	possible slot input	factory	different: alias, check actual use	cbd string, H
+cbd	file	/dev/block/by-name/radio_a	stock 0660 system:radio, read image	ueventd	different: radio only, verified 0444 RAM prefix	V ueventd.rc, init.baseband.rc, H
+libsec-ril.so	file	/dev/mbin0	stock symlink to by-name/radio, NV TOC input	init	missing: radio only, use verified read-only RAM image	V init.baseband.rc:2, +4e9058/+24a154
+libsec-ril.so	file	/factory	literal in NV path selection	unknown	missing: do not supply without evidence	Nv::Init +249818
+libsec-ril.so	file	/vendor/etc/floating_feature.xml	read features	vendor	provided: read-only	libfloatingfeature.so
+secril_config_svc	file	<CSC>/cscfeature.xml	conditional voice settings	regional configuration	different: no reliable CSC root	libsecnativefeature.so, +4e4c
+secril_config_svc	file	<carrier>/customer_carrier_feature.json	conditional network defaults	regional configuration	different: no reliable carrier root	libsemnativecarrierfeature.so, +4290
+secril_config_svc	file	/omr/carrier/.../last_customer_carrier_feature.json	previous carrier data candidate	regional configuration	missing: do not copy private data	libsemnativecarrierfeature.so strings
+cbd	directory	/data/vendor/log/cbd	0771 root:system	init	blocked: read-only empty	V init.s5e8855_gts10fe.rc:391, H
+workers	directory	/data/vendor/log/err	0775 radio:log	init	blocked: read-only parent	S init.rilcommon.rc, H
+workers	directory	/data/log/err	0775 radio:log	init	blocked: read-only parent	S init.rilcommon.rc, H
+cbd	directory	/data/vendor/ramdump	0771 radio:log	init	blocked: read-only empty	S hw/init.rc:2784, H
+cbd	device	/dev/kmsg	O_RDWR logging attempt	kernel	different: guest FIFO under host umask 077, radio access unlikely	+16458, R init_check
+cbd, rild	device	/dev/umts_boot0	0660 system:radio, boot and status	CPIF and ueventd	different: radio only, 0660 root:radio	V ueventd.rc:235, H, libsec-ril +3bf828
+libsec-ril.so	device	/dev/umts_ipc0	0660 system:radio, FMT0 rw	CPIF and ueventd	different: radio only, 0660 root:radio	V ueventd.rc:235, +4e9020, K
+libsec-ril.so	device	/dev/umts_ipc1	0660 system:radio, FMT1 rw	CPIF and ueventd	different: radio only, 0660 root:radio	V ueventd.rc:235, +4e90c0, K
+libsec-ril.so	device	/dev/umts_rfs0	0660 system:radio, stat then RFS rw	CPIF and ueventd	different: radio only, 0660 root:radio	V ueventd.rc:235, +4e9040/+241fdc, K
+cbd	device	/dev/umts_ramdump0	0660 system:radio, -D argument	CPIF and ueventd	blocked: no dump path	V init.baseband.rc, ueventd.rc:235
+cbd	device	/dev/ramdump_memshare	0660 system:radio last matching rule, BTL ioctls	kernel and ueventd	blocked: also absent in prior trial	V ueventd.rc:215/238, +166a0, modem-study
+DM-daemon	device	/dev/umts_dm0	diagnostics, specific 0660 system:system precedes wildcard system:radio	CPIF and ueventd	blocked: no DM	V ueventd.rc:209/235, dmd string
+SMD-daemon, at_distributor	device	/dev/umts_router	router, specific 0660 system:system precedes wildcard system:radio	CPIF and ueventd	blocked: no factory router	V ueventd.rc:210/235, ELF strings
+libsec-ril.so	device	/dev/drb	0660 system:radio, conditional	ueventd	missing: outside trial	V ueventd.rc, ELF string
+libsec-ril.so	device	/dev/modem_br	suspend or resume data	kernel candidate	missing: leave out	+2eabf8/+2ead68
+libsec-ril.so	device	/dev/tun	ePDG virtual interface	kernel	missing: no Wi-Fi calling	+34fb0c, V init.s5e8855.rc
+libsec-ril.so	device	/dev/block/param	boot parameter access	stock storage	blocked: never supply	+2623c0/+262500
+libsec-ril.so	device	/dev/rtc0	SetRtc	kernel	blocked: no host clock changes	+21d214
+workers	procfs	/proc/cmdline	boot flags	kernel	different: synthetic init_rc only	R, cbd string
+libsec-ril.so	procfs	/proc/mounts	inspect rw and secure EFS	kernel	different: guest namespace	+249b24/+249e80
+cbd	sysfs	/sys/devices/platform/cpif/sim/ds_detect	slot count, possible write	CPIF	different: 0444 snapshot	H radio_config, cbd string
+init	sysfs	/sys/module/cpif/parameters/ds_detect	write slot count	CPIF	blocked: check host count only	V init.baseband.rc:29, H
+host	sysfs	/sys/devices/platform/cpif/modem_state	read state	CPIF	provided: host watcher only	H watch_cp, K modem_main.c
+cbd	sysfs	/sys/power/wake_lock	write radio:wakelock	kernel and init	blocked: keep host awake separately	S hw/init.rc:653, +14af0
+cbd	sysfs	/sys/power/wake_unlock	write radio:wakelock	kernel and init	blocked: no host power access	S hw/init.rc:654, cbd string
+init	sysfs	/sys/devices/virtual/misc/multipdp/waketime	chown radio:radio	CPIF	missing: leave out	V init.baseband.rc
+init	sysfs	/sys/devices/virtual/misc/umts_dm0/dm_state	0660 radio:system	CPIF	blocked: diagnostics	V init.baseband.rc
+init	sysfs	/sys/devices/virtual/misc/custos_iwc/loader	stock CP security app trigger	kernel	blocked: no replay, retain driver verification	V init.s5e8855.rc:9-10
+init	sysfs	/sys/module/usim_detect/parameters/testmode	write on ril.sim_mode	kernel	blocked: no test mode	S init.rilcommon.rc
+init	procfs	/proc/sys/net/core/netdev_max_backlog	write 100000	kernel	missing: no host tuning	V init.baseband.rc
+init	procfs	/proc/sys/net/core/rmem_max	write 33554432	kernel	missing: no host tuning	S init.rilchip.slsi.rc
+init	procfs	/proc/sys/net/core/wmem_max	write 16777216	kernel	missing: no host tuning	S init.rilchip.slsi.rc
+init	procfs	/proc/sys/net/ipv4/tcp_ecn	conditional write	kernel	missing: no host tuning	S init.rilchip.slsi.rc
+libsec-ril.so	network	rmnet*	set link parameters and addresses, clear on teardown	CPIF creates devices	missing: private netns, no NET_ADMIN	K modem_io_device.c, +3b018c/+3b080c
+libsec-ril.so	ioctl	IoctlSetCidMapping	conditional on SupportMBIM	driver support unconfirmed	blocked: outside filter	+3c5780/+3c5800, B
+cbd	ioctl	normal boot	status, power on, verified load, start, completion	CPIF	different: brokered once	B boot_ioctl, cpif.h, K
+workers	ioctl	reset, dump, panic and retry	stock recovery paths	CPIF	blocked: no recovery	B install_filter
+workers	environment	ANDROID_BOOTLOGO	1	init	missing: no stock export	/init.environ.rc:3
+workers	environment	ANDROID_ROOT	/system	init	missing: no stock export	/init.environ.rc:4
+workers	environment	ANDROID_ASSETS	/system/app	init	missing: no stock export	/init.environ.rc:5
+workers	environment	ANDROID_DATA	/data	init	missing: no stock export	/init.environ.rc:6
+workers	environment	ANDROID_STORAGE	/storage	init	missing: no stock export	/init.environ.rc:7
+workers	environment	ANDROID_ART_ROOT	/apex/com.android.art	init	missing: no stock export	/init.environ.rc:8
+workers	environment	ANDROID_I18N_ROOT	/apex/com.android.i18n	init	missing: no stock export	/init.environ.rc:9
+workers	environment	ANDROID_TZDATA_ROOT	/apex/com.android.tzdata	init	missing: no stock export	/init.environ.rc:10
+workers	environment	EXTERNAL_STORAGE	/sdcard	init	missing: no stock export	/init.environ.rc:11
+workers	environment	ASEC_MOUNTPOINT	/mnt/asec	init	missing: no stock export	/init.environ.rc:12
+libsec-ril.so	environment	TMPDIR	temporary files in linked helper	optional	missing: clearenv	getenv +4c71f0/+4c74d0
+libsec-ril.so	environment	ANDROID_LOG_TAGS	log levels in linked helper	optional	missing: clearenv	getenv +4ca0f8
+libsec-ril.so	environment	ANDROID_FILE__dev_kmsg	inherited descriptor in linked helper	optional	missing: clearenv	getenv +4cb3dc
+workers	environment	LD_PRELOAD	inject logger and crash handler	kit only	different: /trial/android-selinux.so	G, R
+rild	property	ro.vendor.multisim.simslotcount	R, vendor_radio_prop	1 or 2	different: helper or snapshot fallback	str 1334 R+4250, V:230
+cbd	property	persist.sys.enable_minidump0	R, csc_prop	runtime or unset	different: volatile, no history, guest system_prop	str 76ff R+17998, X:833, P:102
+cbd	property	persist.sys.enable_minidump1	R, csc_prop	runtime or unset	different: volatile, no history, guest system_prop	str 8049 R+179b0, X:834, P:102
+cbd	property	persist.vendor.cbd.btl_size	RW, vendor_rild_prop	rc 64	different: 64 before cbd	str 572f R+166b8 W+168bc, V:30, V/init.baseband.rc:18
+cbd	property	persist.vendor.cbd.debug_cp_opt	R, vendor_rild_prop	runtime or unset	different: volatile, no history	str 4796 R+117d4, V:30
+cbd	property	ro.boot.debug_level	R, debug_level_prop	runtime or unset	missing: no static seed, guest bootloader_prop	str 2d8a R+11928, X:139, P:983
+cbd	property	ro.boot.force_upload	R, boot_force_upload_prop	runtime or unset	missing: no static seed, guest bootloader_prop	str 5c68 R+11af4, X:623, P:983
+cbd	property	ro.csc.sales_code	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 4823 R+133ec, X:82, P:171
+cbd	property	ro.hardware.chipname	R, exported_default_prop string	runtime or unset	missing: no static seed, guest vendor_default_prop	str 7af1 R+11190, X:145, P:275
+cbd	property	sys.powerctl	W, powerctl_prop	runtime or unset	blocked: E and R	str 4e8c W+13014, P:56
+cbd	property	sys.shutdown.requested	R, exported_system_prop string	runtime or unset	missing: no static seed	str 6545 R+16f4c, P:1404
+cbd	property	vendor.cbd.boot_done	RW, vendor_rild_prop	1 after boot	different: runtime writer untested	str 7fd2 R+16dbc W+16e1c, V:31
+cbd	property	vendor.cbd.cp_reset	RW, vendor_rild_prop	runtime or unset	different: runtime writer untested	str 68af R+16d60 W+16d94, V:31
+cbd	property	vendor.cbd.cpboot	RW, vendor_rild_prop	runtime or unset	different: runtime writer untested	str 769d R+16a64 W+16afc, V:31
+cbd	property	vendor.cbd.deviceOffRes	W, vendor_rild_prop	runtime or unset	different: runtime writer untested	str 326d W+1772c, V:31
+cbd	property	vendor.cbd.first_xmit_done	RW, vendor_rild_prop	runtime or unset	different: runtime writer untested	str 833e R+14fb4 W+154d4, V:31
+cbd	property	vendor.cbd.reset_done	RW, vendor_rild_prop	runtime or unset	different: runtime writer untested	str 390c R+16b14 W+16e08, V:31
+cbd	property	vendor.cbd.rfs_check_done	R, vendor_rild_prop	1 on NV success	different: runtime writer untested	str 486e R+14480, V:352
+cbd	property	vendor.ril.done_minidump	W, vendor_rild_prop	runtime or unset	different: runtime writer untested	str 5821 W+15e04, V:386
+secril_config_svc	property	persist.radio.def_network	RW, radio_prop	selected network	different: volatile, no history	str 1c85 R+4600 W+4d94, P:43
+secril_config_svc	property	persist.radio.multisim.config	W, radio_control_prop string	rc ss or dsds	different: dsds forced	str 1a64 W+4ff4, P:697, V/init.baseband.rc:32, V/init.baseband.rc:35
+secril_config_svc	property	ro.boot.carrierid	R, bootloader_prop	runtime or unset	missing: no static seed	str 1d15 R+4ef8, P:983
+secril_config_svc	property	ro.csc.sales_code	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 1c6d R+4ed0, X:82, P:171
+secril_config_svc	property	ro.multisim.simslotcount	W, radio_prop	1 or 2	different: helper only, guest default_prop	str 1a02 W+4460, X:128, P:171
+secril_config_svc	property	ro.vendor.multisim.simslotcount	RW, vendor_radio_prop	1 or 2	different: helper or snapshot fallback	str 1c0f R+4fd0 W+4470, V:230
+secril_config_svc	property	ro.vendor.radio.default_network	W, vendor_radio_prop	selected network	different: helper only	str 1c4d W+4338, V:220
+secril_config_svc	property	ro.vendor.radio.default_network_by	W, vendor_radio_prop	selection source	different: helper only	str 1978 W+4594, V:220
+secril_config_svc	property	ro.vendor.radio.smscb_capable	W, vendor_radio_prop	runtime or unset	different: runtime writer untested	str 1bda W+4fa4, V:220
+secril_config_svc	property	ro.vendor.radio.voice_capable	W, vendor_radio_prop	runtime or unset	different: runtime writer untested	str 1c2f W+4e98, V:220
+libsec-ril.so	property	gsm.STK_SETUP_MENU	RW, radio_prop	runtime or unset	different: runtime writer untested	str 1390e6 R+2ca034 W+2ca054, P:42
+libsec-ril.so	property	gsm.STK_SETUP_MENU2	literal, radio_prop	runtime or unset	different: runtime value unknown	str 1613de, P:42
+libsec-ril.so	property	gsm.default.channel	W, radio_prop	runtime or unset	different: runtime writer untested	str 14ca34 W+3f66b0, P:42
+libsec-ril.so	property	gsm.operator.alpha	R, radio_prop	runtime or unset	different: runtime value unknown	str 1516ba R+354978, P:42
+libsec-ril.so	property	gsm.operator.iso-country	R, telephony_status_prop string	runtime or unset	different: runtime value unknown	str 126b38 R+304684, P:1483
+libsec-ril.so	property	gsm.operator.numeric	R, radio_prop	runtime or unset	different: runtime value unknown	str 121704 R+294a2c, P:42
+libsec-ril.so	property	gsm.sim.cdmaoperator.numeric	RW, radio_prop	runtime or unset	different: runtime writer untested	str 158055 R+3b494c W+26fb70, P:42
+libsec-ril.so	property	gsm.sim.eventList	literal, radio_prop	runtime or unset	different: runtime value unknown	str 16e668, P:42
+libsec-ril.so	property	gsm.sim.gsmoperator.numeric	W, radio_prop	runtime or unset	different: runtime writer untested	str 149c54 W+26fb84, P:42
+libsec-ril.so	property	gsm.sim.imsRegiEvent	RW, radio_prop	runtime or unset	different: runtime writer untested	str 1640ba R+2cb4e0 W+2cb204, P:42
+libsec-ril.so	property	gsm.sim.operator.alpha	R, radio_prop	runtime or unset	different: runtime value unknown	str 1265d8 R+354990, P:42
+libsec-ril.so	property	gsm.sim.operator.iso-country	R, telephony_status_prop string	runtime or unset	different: runtime value unknown	str 14d04f R+304664, P:1484
+libsec-ril.so	property	gsm.sim.operator.numeric	RW, telephony_status_prop string	runtime or unset	different: runtime writer untested	str 1319af R+45e6ac W+22977c, P:1485
+libsec-ril.so	property	gsm.sim.sprintsim	R, radio_prop	runtime or unset	different: runtime value unknown	str 13b81c R+2a0ef8, P:42
+libsec-ril.so	property	gsm.sim.state	R, radio_prop	runtime or unset	different: runtime value unknown	str 14a23f R+2c9b68, P:42
+libsec-ril.so	property	mdc.init.omcnw_code2	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 163fb6 R+2bb21c, X:340, P:171
+libsec-ril.so	property	mdc.singlesku	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 12f4f0 R+3b483c, X:340, P:171
+libsec-ril.so	property	mdc.sys.enable_smff	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 12a1f1 R+223d58, X:340, P:171
+libsec-ril.so	property	mdc.unified	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 16615a R+3b4850, X:340, P:171
+libsec-ril.so	property	persist.ims.mock.mno	R, exported_radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 15cc91 R+286a34, X:366, P:171
+libsec-ril.so	property	persist.radio.block_atcmd.status	RW, radio_prop	runtime or unset	different: volatile, no history	str 164071 R+2c1e40 W+2c1e54, P:43
+libsec-ril.so	property	persist.radio.carrier.enable	R, radio_prop	runtime or unset	different: volatile, no history	str 146bcd R+21e610, P:43
+libsec-ril.so	property	persist.radio.cdma.msgid	literal, radio_prop	runtime or unset	different: volatile, no history	str 16aebc, P:43
+libsec-ril.so	property	persist.radio.def_network	literal, radio_prop	selected network	different: volatile, no history	str 148068, P:43
+libsec-ril.so	property	persist.radio.esim.slotswitch	RW, radio_prop	runtime or unset	different: volatile, no history	str 15f472 R+2c13c4 W+2c13fc, P:43
+libsec-ril.so	property	persist.radio.gcfmode	R, exported_radio_prop	runtime or unset	different: volatile, no history, guest radio_prop	str 163976 R+261140, X:365, P:43
+libsec-ril.so	property	persist.radio.ims.preroaming	RW, radio_prop	runtime or unset	different: volatile, no history	str 14d0b7 R+3155e4 W+3155d0, P:43
+libsec-ril.so	property	persist.radio.lcepushmode	R, radio_prop	runtime or unset	different: volatile, no history	str 13dd96 R+291198, P:43
+libsec-ril.so	property	persist.radio.multisim.config	RW, radio_control_prop string	rc ss or dsds	different: dsds forced	str 124132 R+315494 W+2c5fc0, P:697, V/init.baseband.rc:32, V/init.baseband.rc:35
+libsec-ril.so	property	persist.radio.nxp_euicc_cold_reset	W, radio_prop	runtime or unset	different: volatile, no history	str 12153d W+276874, P:43
+libsec-ril.so	property	persist.radio.roaming_iptype	R, radio_prop	runtime or unset	different: volatile, no history	str 15d2fd R+2e7bb8, P:43
+libsec-ril.so	property	persist.radio.sent.dan_sms	literal, radio_prop	runtime or unset	different: volatile, no history	str 16ae94, P:43
+libsec-ril.so	property	persist.radio.sim.initfail	RW, radio_prop	runtime or unset	different: volatile, no history	str 13d033 R+42ac5c W+42ac70, P:43
+libsec-ril.so	property	persist.radio.support.dualrat	W, radio_prop	runtime or unset	different: volatile, no history	str 15aa56 W+2b12f0, P:43
+libsec-ril.so	property	persist.radio.support.satellite	W, radio_prop	runtime or unset	different: volatile, no history	str 12ab7d W+2b1948, P:43
+libsec-ril.so	property	persist.radio.test_emer_num	literal, radio_prop	runtime or unset	different: volatile, no history	str 16ae6c, P:43
+libsec-ril.so	property	persist.radio.uicc.enablement	literal, radio_prop	runtime or unset	different: volatile, no history	str 1449b2, P:43
+libsec-ril.so	property	persist.radio.uicc.enablement0	literal, radio_prop	runtime or unset	different: volatile, no history	str 138f6b, P:43
+libsec-ril.so	property	persist.radio.uicc.enablement1	literal, radio_prop	runtime or unset	different: volatile, no history	str 15ca71, P:43
+libsec-ril.so	property	persist.ril.cp_feature_hash	W, radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 13ba74 W+2c2538, X:100, P:171
+libsec-ril.so	property	persist.ril.cp_feature_type	RW, radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 11f458 R+2c3a54 W+2c1fcc, X:100, P:171
+libsec-ril.so	property	persist.ril.esim.slotswitch	W, radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 1373f5 W+2c13ec, X:100, P:171
+libsec-ril.so	property	persist.ril.ims.smstest.devicereadyset	R, radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 149dfe R+28a9c8, X:100, P:171
+libsec-ril.so	property	persist.ril.interfaceconf.failed	W, radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 12e240 W+3acd74, X:100, P:171
+libsec-ril.so	property	persist.ril.matched_code	RW, radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 163f85 R+2b81f0 W+2bb124, X:100, P:171
+libsec-ril.so	property	persist.ril.sales_network_code	RW, radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 158587 R+2ba2e0 W+2bb6cc, X:100, P:171
+libsec-ril.so	property	persist.sys.enable_minidump	R, system_prop	runtime or unset	different: volatile, no history	str 154992 R+3bfeb8, P:102
+libsec-ril.so	property	persist.sys.spr_hfa_completed	R, system_prop	runtime or unset	different: volatile, no history	str 13469b R+2a0d70, P:102
+libsec-ril.so	property	persist.vendor.members.logging	RW, vendor_members_prop	runtime or unset	different: volatile, no history	str 15ac26 R+2cd274 W+2cd39c, V:190
+libsec-ril.so	property	persist.vendor.net.doxlat	R, vendor_default_prop	runtime or unset	different: volatile, no history	str 15f329 R+394a14, P:282
+libsec-ril.so	property	ril.5g_rf	W, radio_prop	runtime or unset	different: runtime writer untested	str 15aa4c W+2b2074, P:40
+libsec-ril.so	property	ril.BootCompletedIntent	RW, radio_prop	runtime or unset	different: runtime writer untested	str 15d0d1 R+2bb368 W+2b983c, P:40
+libsec-ril.so	property	ril.CompleteMsg	RW, radio_prop	runtime or unset	different: runtime writer untested	str 12abf1 R+416738 W+2b7e58, P:40
+libsec-ril.so	property	ril.FTM_NV.RFcal	W, radio_prop	runtime or unset	different: runtime writer untested	str 15a516 W+253088, P:40
+libsec-ril.so	property	ril.ICC_TYPE	literal, radio_prop	runtime or unset	different: runtime value unknown	str 15ca56, P:40
+libsec-ril.so	property	ril.ICC_TYPE0	literal, radio_prop	runtime or unset	different: runtime value unknown	str 149ada, P:40
+libsec-ril.so	property	ril.ICC_TYPE1	literal, radio_prop	runtime or unset	different: runtime value unknown	str 15ca63, P:40
+libsec-ril.so	property	ril.IsCSIM	RW, radio_prop	runtime or unset	different: runtime writer untested	str 14259e R+42661c W+42c04c, P:40
+libsec-ril.so	property	ril.RildInit	RW, radio_prop	runtime or unset	different: runtime writer untested	str 123809 R+25f120 W+223808, P:40
+libsec-ril.so	property	ril.attach.apn	RW, radio_prop	runtime or unset	different: runtime writer untested	str 15835e R+4547b4 W+3531e4, P:40
+libsec-ril.so	property	ril.auto_login	RW, radio_prop	runtime or unset	different: runtime writer untested	str 140276 R+28d5a8 W+28d6b4, P:40
+libsec-ril.so	property	ril.barcode	W, radio_prop	runtime or unset	different: runtime writer untested	str 139765 W+2c0c70, P:40
+libsec-ril.so	property	ril.bip_dns_in_progress	W, radio_prop	runtime or unset	different: runtime writer untested	str 131d99 W+27a1f0, P:40
+libsec-ril.so	property	ril.block.change.radio.state	W, radio_prop	runtime or unset	different: runtime writer untested	str 12d41a W+2d7c5c, P:40
+libsec-ril.so	property	ril.cidManager.initiated	RW, radio_prop	runtime or unset	different: runtime writer untested	str 11f715 R+35bab0 W+35bb64, P:40
+libsec-ril.so	property	ril.clatd.v4-%s	literal, radio_prop	runtime or unset	different: runtime value unknown	str 16161f, P:40
+libsec-ril.so	property	ril.cold_sim	W, radio_prop	runtime or unset	different: runtime writer untested	str 14323f W+454bf8, P:40
+libsec-ril.so	property	ril.cpreset	W, radio_prop	runtime or unset	different: runtime writer untested	str 13b0de W+2422b4, P:40
+libsec-ril.so	property	ril.currentplmn	R, radio_prop	runtime or unset	different: runtime value unknown	str 12d7b9 R+2ed0a8, P:40
+libsec-ril.so	property	ril.data.intfprefix	W, radio_prop	runtime or unset	different: runtime writer untested	str 12b744 W+352e74, P:40
+libsec-ril.so	property	ril.data.limited_lte_reject	literal, radio_prop	runtime or unset	different: runtime value unknown	str 1242d2, P:40
+libsec-ril.so	property	ril.data.netlink.err	W, radio_prop	runtime or unset	different: runtime writer untested	str 1359ce W+3b1228, P:40
+libsec-ril.so	property	ril.data.netlink.errcnt	W, radio_prop	runtime or unset	different: runtime writer untested	str 127269 W+3b1794, P:40
+libsec-ril.so	property	ril.data.netlink.nlmsg_type	W, radio_prop	runtime or unset	different: runtime writer untested	str 15485e W+3b1114, P:40
+libsec-ril.so	property	ril.data_connection	W, radio_prop	runtime or unset	different: runtime writer untested	str 1267bb W+2e45a4, P:40
+libsec-ril.so	property	ril.dds.call.ongoing	RW, radio_prop	runtime or unset	different: runtime writer untested	str 136f09 R+2a7ef8 W+2a7ec8, P:40
+libsec-ril.so	property	ril.dds.data.slotid	RW, radio_prop	runtime or unset	different: runtime writer untested	str 15cd50 R+3543a0 W+2973d4, P:40
+libsec-ril.so	property	ril.dds.datacross.slotid	RW, radio_prop	runtime or unset	different: runtime writer untested	str 161556 R+419e1c W+2973c4, P:40
+libsec-ril.so	property	ril.def_ipv6_on_ehrpd	RW, radio_prop	runtime or unset	different: runtime writer untested	str 12ce04 R+2614f4 W+261510, P:40
+libsec-ril.so	property	ril.device_provisioned	R, radio_prop	runtime or unset	different: runtime value unknown	str 1424eb R+268f14, P:40
+libsec-ril.so	property	ril.domesticOta	RW, radio_prop	runtime or unset	different: runtime writer untested	str 166565 R+2ca3dc W+4065dc, P:40
+libsec-ril.so	property	ril.domesticOtaReady	W, radio_prop	runtime or unset	different: runtime writer untested	str 12f5e8 W+406604, P:40
+libsec-ril.so	property	ril.domesticOtaResult	RW, radio_prop	runtime or unset	different: runtime writer untested	str 15abca R+2ca40c W+2ca514, P:40
+libsec-ril.so	property	ril.domesticOtaStart	RW, radio_prop	runtime or unset	different: runtime writer untested	str 123fd6 R+2d7314 W+4065f0, P:40
+libsec-ril.so	property	ril.ecclist_net%d	literal, radio_prop	runtime or unset	different: runtime value unknown	str 14ea16, P:40
+libsec-ril.so	property	ril.enabled_5g_rf_per_subs	W, radio_prop	runtime or unset	different: runtime writer untested	str 121b0f W+2b199c, P:40
+libsec-ril.so	property	ril.epdg.connecting	W, radio_prop	runtime or unset	different: runtime writer untested	str 132de6 W+357b10, P:40
+libsec-ril.so	property	ril.epdn.interface	W, radio_prop	runtime or unset	different: runtime writer untested	str 12fc71 W+2bf1c8, P:40
+libsec-ril.so	property	ril.eri_num	W, radio_prop	runtime or unset	different: runtime writer untested	str 14c9e8 W+2c1040, P:40
+libsec-ril.so	property	ril.eri_ver	literal, radio_prop	runtime or unset	different: runtime value unknown	str 12ac9f, P:40
+libsec-ril.so	property	ril.esim.mep_mode	RW, radio_prop	runtime or unset	different: runtime writer untested	str 16139a R+2700c4 W+2700e0, P:40
+libsec-ril.so	property	ril.factory_mode	RW, radio_prop	runtime or unset	different: runtime writer untested	str 13b2d3 R+24bb04 W+2b66fc, P:40
+libsec-ril.so	property	ril.ff03.supported	RW, radio_prop	runtime or unset	different: runtime writer untested	str 121b2a R+3f9710 W+2b2204, P:40
+libsec-ril.so	property	ril.hasisim	W, radio_prop	runtime or unset	different: runtime writer untested	str 168849 W+26ce74, P:40
+libsec-ril.so	property	ril.hw_ver	W, radio_prop	runtime or unset	different: runtime writer untested	str 126613 W+2c1240, P:40
+libsec-ril.so	property	ril.hw_ver2	W, radio_prop	runtime or unset	different: runtime writer untested	str 13e11c W+2c10ec, P:40
+libsec-ril.so	property	ril.initPB	RW, radio_prop	runtime or unset	different: runtime writer untested	str 11eeeb R+2ae80c W+2ae8a4, P:40
+libsec-ril.so	property	ril.initPB2	W, radio_prop	runtime or unset	different: runtime writer untested	str 147157 W+26fab0, P:40
+libsec-ril.so	property	ril.is_advanced_band_indi	RW, radio_prop	runtime or unset	different: runtime writer untested	str 127a83 R+45adbc W+45af7c, P:40
+libsec-ril.so	property	ril.isimAuth.status	W, radio_prop	runtime or unset	different: runtime writer untested	str 142543 W+274740, P:40
+libsec-ril.so	property	ril.ldu	literal, radio_prop	runtime or unset	different: runtime value unknown	str 13e128, P:40
+libsec-ril.so	property	ril.lockpolicy	RW, radio_prop	runtime or unset	different: runtime writer untested	str 15cb81 R+272acc W+272aec, P:40
+libsec-ril.so	property	ril.manufacturedate	W, radio_prop	runtime or unset	different: runtime writer untested	str 12887d W+2c0c94, P:40
+libsec-ril.so	property	ril.max_interface	RW, radio_prop	runtime or unset	different: runtime writer untested	str 1687b5 R+2911e4 W+2b2004, P:40
+libsec-ril.so	property	ril.mbim.rawipcforward	RW, radio_prop	runtime or unset	different: runtime writer untested	str 154212 R+3d6ad4 W+31d54c, P:40
+libsec-ril.so	property	ril.model_id	W, radio_prop	runtime or unset	different: runtime writer untested	str 12661e W+2c1414, P:40
+libsec-ril.so	property	ril.model_id2	W, radio_prop	runtime or unset	different: runtime writer untested	str 145071 W+2c1134, P:40
+libsec-ril.so	property	ril.modelchange	W, radio_prop	runtime or unset	different: runtime writer untested	str 15a27b W+22a468, P:40
+libsec-ril.so	property	ril.modem.board	RW, radio_prop	runtime or unset	different: runtime writer untested	str 12a625 R+3d57e8 W+2c142c, P:40
+libsec-ril.so	property	ril.modem.board2	literal, radio_prop	runtime or unset	different: runtime value unknown	str 14ef1f, P:40
+libsec-ril.so	property	ril.official_cscver	R, csc_prop	runtime or unset	different: runtime value unknown, guest radio_prop	str 12d35b R+2baf2c, X:77, P:40
+libsec-ril.so	property	ril.phone.connected.slot1	W, radio_prop	false then conditional true	different: runtime writer untested	str 160f0e W+229768, P:40
+libsec-ril.so	property	ril.pin_mode	literal, radio_prop	runtime or unset	different: runtime value unknown	str 121486, P:40
+libsec-ril.so	property	ril.pin_mode0	literal, radio_prop	runtime or unset	different: runtime value unknown	str 150cee, P:40
+libsec-ril.so	property	ril.pin_mode1	literal, radio_prop	runtime or unset	different: runtime value unknown	str 123bc6, P:40
+libsec-ril.so	property	ril.preconfigSync	RW, radio_prop	runtime or unset	different: runtime writer untested	str 168f0d R+2bb66c W+2bb6bc, P:40
+libsec-ril.so	property	ril.product_code	RW, radio_prop	runtime or unset	different: runtime writer untested	str 11ef82 R+270c2c W+2c1270, P:40
+libsec-ril.so	property	ril.product_code2	W, radio_prop	runtime or unset	different: runtime writer untested	str 1241bd W+2c111c, P:40
+libsec-ril.so	property	ril.profileClass	R, radio_prop	runtime or unset	different: runtime value unknown	str 149b49 R+268f4c, P:40
+libsec-ril.so	property	ril.rejectForDiagnostics	W, radio_prop	runtime or unset	different: runtime writer untested	str 130176 W+45b538, P:40
+libsec-ril.so	property	ril.removableEsim	literal, radio_prop	runtime or unset	different: runtime value unknown	str 13ff36, P:40
+libsec-ril.so	property	ril.removableEsim1	literal, radio_prop	runtime or unset	different: runtime value unknown	str 142472, P:40
+libsec-ril.so	property	ril.removableEsim2	literal, radio_prop	runtime or unset	different: runtime value unknown	str 14e8fb, P:40
+libsec-ril.so	property	ril.reqCpReset	RW, radio_prop	runtime or unset	different: runtime writer untested	str 14ee45 R+2b6e24 W+2b6e7c, P:40
+libsec-ril.so	property	ril.resetCompleteMsg	RW, radio_prop	runtime or unset	different: runtime writer untested	str 13b990 R+2b9af8 W+2b7f80, P:40
+libsec-ril.so	property	ril.rfcal_date	W, radio_prop	runtime or unset	different: runtime writer untested	str 1405e4 W+2c1258, P:40
+libsec-ril.so	property	ril.rfcal_date2	W, radio_prop	runtime or unset	different: runtime writer untested	str 16685d W+2c1104, P:40
+libsec-ril.so	property	ril.rildSerial	literal, radio_prop	runtime or unset	different: runtime value unknown	str 1533b0, P:40
+libsec-ril.so	property	ril.rildSerial1	literal, radio_prop	runtime or unset	different: runtime value unknown	str 1449d0, P:40
+libsec-ril.so	property	ril.rildSerial2	literal, radio_prop	runtime or unset	different: runtime value unknown	str 11ee50, P:40
+libsec-ril.so	property	ril.rildreset	RW, radio_prop	runtime or unset	different: runtime writer untested	str 142522 R+3d5ef0 W+2c519c, P:40
+libsec-ril.so	property	ril.rildreset_state	W, radio_prop	runtime or unset	different: runtime writer untested	str 12cec0 W+26a37c, P:40
+libsec-ril.so	property	ril.sar_control	RW, radio_prop	runtime or unset	different: runtime writer untested	str 1352cd R+31ecb8 W+3f63ec, P:40
+libsec-ril.so	property	ril.sar_device_id	RW, radio_prop	runtime or unset	different: runtime writer untested	str 16229e R+31ed10 W+3f63fc, P:40
+libsec-ril.so	property	ril.sent_refresh_not_ok	W, radio_prop	runtime or unset	different: runtime writer untested	str 149115 W+435d6c, P:40
+libsec-ril.so	property	ril.signal.disprssi	RW, radio_prop	runtime or unset	different: runtime writer untested	str 126e6d R+33c030 W+46f4d0, P:40
+libsec-ril.so	property	ril.sim.acc	RW, radio_prop	runtime or unset	different: runtime writer untested	str 144bdf R+27c6d0 W+33e100, P:40
+libsec-ril.so	property	ril.sim.dignosis.status	literal, radio_prop	runtime or unset	different: runtime value unknown	str 14b70b, P:40
+libsec-ril.so	property	ril.sim.lastSubCmdId	W, radio_prop	runtime or unset	different: runtime writer untested	str 139087 W+26bb08, P:40
+libsec-ril.so	property	ril.sim.mobility	R, radio_prop	runtime or unset	different: runtime value unknown	str 16398c R+2612dc, P:40
+libsec-ril.so	property	ril.sim.opl	literal, radio_prop	runtime or unset	different: runtime value unknown	str 142466, P:40
+libsec-ril.so	property	ril.sim.opl0	literal, radio_prop	runtime or unset	different: runtime value unknown	str 149ae8, P:40
+libsec-ril.so	property	ril.sim.opl1	literal, radio_prop	runtime or unset	different: runtime value unknown	str 131d2c, P:40
+libsec-ril.so	property	ril.sim.opl5g	literal, radio_prop	runtime or unset	different: runtime value unknown	str 14c280, P:40
+libsec-ril.so	property	ril.sim.opl5g0	literal, radio_prop	runtime or unset	different: runtime value unknown	str 131d1d, P:40
+libsec-ril.so	property	ril.sim.opl5g1	literal, radio_prop	runtime or unset	different: runtime value unknown	str 125ee4, P:40
+libsec-ril.so	property	ril.sim_mode	W, radio_prop	runtime or unset	different: runtime writer untested	str 149099 W+42d7dc, P:40
+libsec-ril.so	property	ril.simillegal	literal, radio_prop	runtime or unset	different: runtime value unknown	str 168918, P:40
+libsec-ril.so	property	ril.simillegal2	literal, radio_prop	runtime or unset	different: runtime value unknown	str 168927, P:40
+libsec-ril.so	property	ril.simoperator	RW, radio_prop	runtime or unset	different: runtime writer untested	str 125f17 R+2bcc44 W+26d5f4, P:40
+libsec-ril.so	property	ril.simslottype1	RW, radio_prop	runtime or unset	different: runtime writer untested	str 149b72 R+270998 W+42d2e0, P:40
+libsec-ril.so	property	ril.simslottype2	R, radio_prop	runtime or unset	different: runtime value unknown	str 142530 R+2709b0, P:40
+libsec-ril.so	property	ril.simtype	R, radio_prop	runtime or unset	different: runtime value unknown	str 149ace R+4342ec, P:40
+libsec-ril.so	property	ril.simtype1	literal, radio_prop	runtime or unset	different: runtime value unknown	str 15eda2, P:40
+libsec-ril.so	property	ril.singlesku_activate	R, radio_prop	rc ${persist.sys.singlesku_activate}	missing: no rc action	str 1287f9 R+2badc4, P:40, S/init.rilcommon.rc:123
+libsec-ril.so	property	ril.sms_preference	R, radio_prop	runtime or unset	different: runtime value unknown	str 14ebb6 R+290860, P:40
+libsec-ril.so	property	ril.softsim.status	R, radio_prop	runtime or unset	different: runtime value unknown	str 12199e R+3309dc, P:40
+libsec-ril.so	property	ril.stts.ecc.case	R, radio_prop	runtime or unset	different: runtime value unknown	str 1221d5 R+300954, P:40
+libsec-ril.so	property	ril.stts.ims.regi	R, radio_prop	runtime or unset	different: runtime value unknown	str 126ac1 R+300a20, P:40
+libsec-ril.so	property	ril.stts.sim.fake	R, radio_prop	runtime or unset	different: runtime value unknown	str 128437 R+30dae4, P:40
+libsec-ril.so	property	ril.stts.test	R, radio_prop	runtime or unset	different: runtime value unknown	str 1282f6 R+26af38, P:40
+libsec-ril.so	property	ril.stts.test.number	R, radio_prop	runtime or unset	different: runtime value unknown	str 12a866 R+283810, P:40
+libsec-ril.so	property	ril.subtype	W, radio_prop	runtime or unset	different: runtime writer untested	str 14fa85 W+353d70, P:40
+libsec-ril.so	property	ril.support.cpIconSolution	W, radio_prop	runtime or unset	different: runtime writer untested	str 14edc9 W+2b1a58, P:40
+libsec-ril.so	property	ril.support.dynamic_imei	RW, radio_prop	runtime or unset	different: runtime writer untested	str 12d2c8 R+2c0880 W+2b22f4, P:40
+libsec-ril.so	property	ril.support.ext_len	RW, radio_prop	runtime or unset	different: runtime writer untested	str 11f365 R+3dbae8 W+2b1ca0, P:40
+libsec-ril.so	property	ril.support.multi_psi	RW, radio_prop	runtime or unset	different: runtime writer untested	str 153413 R+268c48 W+2b1b28, P:40
+libsec-ril.so	property	ril.support.newEpdgQmi	RW, radio_prop	runtime or unset	different: runtime writer untested	str 138fb2 R+263238 W+2b1fb0, P:40
+libsec-ril.so	property	ril.support.qosInformation	RW, radio_prop	runtime or unset	different: runtime writer untested	str 126556 R+2e3688 W+2b1b10, P:40
+libsec-ril.so	property	ril.sw_ver	R, radio_prop	runtime or unset	different: runtime value unknown	str 1536b1 R+3546ec, P:40
+libsec-ril.so	property	ril.sw_ver2	W, radio_prop	runtime or unset	different: runtime writer untested	str 15135e W+2c10d4, P:40
+libsec-ril.so	property	ril.switchingSlot	RW, radio_prop	runtime or unset	different: runtime writer untested	str 1661e1 R+42b528 W+27a008, P:40
+libsec-ril.so	property	ril.tcpdumping	RW, radio_prop	runtime or unset	different: runtime writer untested	str 14af42 R+3b3140 W+3b2ea8, P:40
+libsec-ril.so	property	ril.temp.mtu	R, radio_prop	runtime or unset	different: runtime value unknown	str 15f190 R+29b894, P:40
+libsec-ril.so	property	ril.tiantong.equiptest	R, radio_prop	runtime or unset	different: runtime value unknown	str 13fbd6 R+22b508, P:40
+libsec-ril.so	property	ril.tws	W, radio_prop	runtime or unset	different: runtime writer untested	str 16162f W+35779c, P:40
+libsec-ril.so	property	ril.usimAuth.status	W, radio_prop	runtime or unset	different: runtime writer untested	str 12cf0d W+42ac20, P:40
+libsec-ril.so	property	ro.arch	R, build_prop string	runtime or unset	missing: no static seed	str 12ed9d R+48c7c4, P:980
+libsec-ril.so	property	ro.board.platform	R, exported_default_prop string	image erd8855	provided: image, verify import	str 12667c R+2c6b9c, P:1290, V prop:46
+libsec-ril.so	property	ro.boot.activatedid	R, exported_system_prop	runtime or unset	missing: no static seed, guest bootloader_prop	str 158629 R+2c3238, X:612, P:983
+libsec-ril.so	property	ro.boot.carrierid	R, bootloader_prop	runtime or unset	missing: no static seed	str 14c46e R+26eec8, P:983
+libsec-ril.so	property	ro.build.version.codename	R, build_prop string	image REL	provided: image, verify import	str 13ac4b R+48c8b0, P:1038, S prop:36
+libsec-ril.so	property	ro.build.version.oneui	R, exported_system_prop	image 70000	provided: image, verify import, guest default_prop	str 128329 R+277e30, X:743, S prop:170, P:171
+libsec-ril.so	property	ro.build.version.release	R, build_prop string	image 15	provided: image, verify import	str 1559a5 R+2c6fd0, P:1043, S prop:39
+libsec-ril.so	property	ro.build.version.release_or_codename	R, build_prop string	image 15	provided: image, verify import	str 125f3b R+265a68, P:1044, S prop:40
+libsec-ril.so	property	ro.build.version.sdk	R, build_prop int	image 35	provided: image, verify import	str 15e611 R+48c884, P:1045, S prop:33
+libsec-ril.so	property	ro.csc.country_code	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 157e83 R+24e918, X:78, P:171
+libsec-ril.so	property	ro.csc.countryiso_code	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 137425 R+30f518, X:79, P:171
+libsec-ril.so	property	ro.csc.sales_code	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 142b99 R+30d68c, X:82, P:171
+libsec-ril.so	property	ro.debuggable	R, userdebug_or_eng_prop bool	image 0	provided: image, verify import	str 121493 R+25f3a8, P:1057, S prop:108
+libsec-ril.so	property	ro.omc.region	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 131d7b R+263f14, X:89, P:171
+libsec-ril.so	property	ro.product.first_api_level	R, build_vendor_prop int	image 35	provided: image, verify import	str 150d1f R+3d98d4, P:1209, V prop:39
+libsec-ril.so	property	ro.product.model	R, build_prop string	runtime or unset	missing: no static seed	str 149b38 R+268c38, P:1128
+libsec-ril.so	property	ro.product.name	R, build_prop string	runtime or unset	missing: no static seed	str 1514bb R+2d1e18, P:1129
+libsec-ril.so	property	ro.product.system_ext.name	R, build_prop string	image gts10fexx	missing: partition or ramdisk	str 11f2cc R+2aca9c, P:1093, X prop:9
+libsec-ril.so	property	ro.product.vendor.device	R, build_vendor_prop string	image gts10fe	provided: image, verify import	str 169015 R+3dbb4c, P:1211, V prop:6
+libsec-ril.so	property	ro.revision	R, bootloader_prop string	runtime or unset	missing: no static seed	str 1635c2 R+22b6ac, P:1013
+libsec-ril.so	property	ro.ril.def_network_after_check_tdscdma	R, radio_prop	rc ${ro.telephony.default_network}	missing: no rc action	str 144d64 R+29ba54, P:41, S/init.rilcommon.rc:63
+libsec-ril.so	property	ro.simbased.changetype	R, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 13db46 R+263830, X:87, P:171
+libsec-ril.so	property	ro.telephony.iwlan_operation_mode	R, telephony_config_prop enum default legacy AP-assisted	runtime or unset	missing: no static seed	str 15ede8 R+311adc, P:1496
+libsec-ril.so	property	ro.vendor.boot.carrierid.param.offset	literal, vendor_default_prop	rc ${ro.boot.carrierid.param.offset}	missing: no rc action	str 14c2e2, P:277, S/init.rilcommon.rc:72
+libsec-ril.so	property	ro.vendor.boot.im.param.offset	literal, vendor_default_prop	rc ${ro.boot.im.param.offset}	missing: no rc action	str 163fee, P:277, S/init.rilcommon.rc:75
+libsec-ril.so	property	ro.vendor.boot.me.param.offset	literal, vendor_default_prop	rc ${ro.boot.me.param.offset}	missing: no rc action	str 1585fa, P:277, S/init.rilcommon.rc:78
+libsec-ril.so	property	ro.vendor.boot.sales.param.offset	literal, vendor_default_prop	rc ${ro.boot.sales.param.offset}	missing: no rc action	str 13e074, P:277, S/init.rilcommon.rc:69
+libsec-ril.so	property	ro.vendor.boot.sn.param.offset	literal, vendor_default_prop	rc ${ro.boot.sn.param.offset}	missing: no rc action	str 164019, P:277, S/init.rilcommon.rc:90
+libsec-ril.so	property	ro.vendor.boot.warranty_bit	R, vendor_default_prop	rc ${ro.boot.warranty_bit}	missing: no rc action	str 14edfe R+2b4da0, P:277, S/init.rilcommon.rc:99
+libsec-ril.so	property	ro.vendor.build.characteristics	R, vendor_default_prop	rc ${ro.build.characteristics}	missing: no rc action	str 11fdbc R+351728, P:277, S/init.rilcommon.rc:93
+libsec-ril.so	property	ro.vendor.build.date.utc	R, build_vendor_prop int	image 1754463758	provided: image, verify import	str 144e9c R+2b0410, P:1191, V prop:15
+libsec-ril.so	property	ro.vendor.build.fingerprint	R, build_vendor_prop string	image value in build.prop	provided: image, verify import	str 166807 R+2ba5dc, P:1192, V prop:16
+libsec-ril.so	property	ro.vendor.epdg.support	R, vendor_default_prop	image true	provided: image, verify import	str 144a02 R+264998, P:277, V prop:89
+libsec-ril.so	property	ro.vendor.factory_binary	R, vendor_default_prop	rc ${ro.factory.factory_binary}	missing: no rc action	str 13b471 R+3dae50, P:277, S/init.rilcommon.rc:117
+libsec-ril.so	property	ro.vendor.multisim.simslotcount	R, vendor_radio_prop	1 or 2	different: helper or snapshot fallback	str 1397a0 R+2c5cf4, V:230
+libsec-ril.so	property	ro.vendor.product_ship	R, vendor_default_prop	rc ${ro.product_ship}	missing: no rc action	str 12a60a R+2c609c, P:277, S/init.rilcommon.rc:96
+libsec-ril.so	property	sys.powerctl	W, powerctl_prop	runtime or unset	blocked: E and R	str 147114 W+2cd3b0, P:56
+libsec-ril.so	property	vendor.cbd.rfs_5g_check_done	W, vendor_rild_prop	runtime or unset	different: runtime writer untested	str 15337c W+254558, V:31
+libsec-ril.so	property	vendor.cbd.rfs_check_done	W, vendor_rild_prop	1 on NV success	different: runtime writer untested	str 142449 W+254558, V:352
+libsec-ril.so	property	vendor.ril.done_minidump	R, vendor_rild_prop	runtime or unset	missing: no static seed	str 14fe98 R+3bfee8, V:386
+libsec-ril.so	property	vendor.vts.native_server.on	R, vendor_default_prop	rc ${vts.native_server.on}	missing: no rc action	str 15381d R+2a2808, P:283, V/init.vendor.rilcommon.rc:14
+libsec-ril.so	property	vold.decrypt	R, vold_status_prop string	runtime or unset	missing: no static seed	str 137040 R+324724, P:1274
+libril_sem.so	property	gsm.version.ril-impl	W, radio_prop	runtime or unset	different: runtime writer untested	str 2183b W+39468, P:42
+libril_sem.so	property	ril.simslottype1	R, radio_prop	runtime or unset	different: runtime value unknown	str 21975 R+3d908, P:40
+libril_sem.so	property	ril.simslottype2	R, radio_prop	runtime or unset	different: runtime value unknown	str 20a17 R+3d91c, P:40
+libril_sem.so	property	ro.arch	R, build_prop string	runtime or unset	missing: no static seed	str 1dd55 R+389ac, P:980
+libril_sem.so	property	ro.vendor.multisim.simslotcount	R, vendor_radio_prop	1 or 2	different: helper or snapshot fallback	str 1f739 R+3dc04, V:230
+libVendorSemTelephonyProps.so	property	gsm.current.phone-type	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7b0b R+fd68 W+fda0, P:42
+libVendorSemTelephonyProps.so	property	gsm.nitz.time	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7a57 R+fc28 W+fc84, P:42
+libVendorSemTelephonyProps.so	property	gsm.nitz.time-elapsedtime	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 78d3 R+fcc8 W+fd24, P:42
+libVendorSemTelephonyProps.so	property	gsm.operator.alpha	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7a83 R+fde8 W+fe20, P:42
+libVendorSemTelephonyProps.so	property	gsm.operator.numeric	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7500 R+fe68 W+fea0, P:42
+libVendorSemTelephonyProps.so	property	persist.radio.def_network	RW accessor, radio_prop	selected network	different: volatile, no history	str 79ea R+100b8 W+100f0, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.ipclog	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 77cf R+d898 W+d8d8, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.latest-modeltype	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 7d03 R+d598 W+d5d0, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.lte_vrte_ltd	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 7531 R+d908 W+dab4, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.max_ims_instance	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 77e4 R+daf8 W+db54, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.multisim.config	RW accessor, radio_control_prop string	rc ss or dsds	different: dsds forced	str 754c R+ff68 W+ffa8, P:697, V/init.baseband.rc:32, V/init.baseband.rc:35
+libVendorSemTelephonyProps.so	property	persist.radio.override_pse911	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 75de R+db98 W+dc60, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.override_psvoice	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 7448 R+dcb8 W+dd80, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.preconfig_reset	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 7a2a R+f098 W+f0f4, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.report_rstate	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 790d R+ddd8 W+de34, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.sat.sweepfreq	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 7705 R+10388 W+103c8, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.sib16_support	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 7bc7 R+de78 W+ded4, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.silent-reset	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 7d65 R+df18 W+df74, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.support.dualrat	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 7b52 R+cfa8 W+cfe8, P:43
+libVendorSemTelephonyProps.so	property	persist.radio.test_emer_num	RW accessor, radio_prop	runtime or unset	different: volatile, no history	str 787e R+c498 W+c5f8, P:43
+libVendorSemTelephonyProps.so	property	persist.ril.preconfig	RW accessor, radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 7b2b R+cf38 W+cf78, X:100, P:171
+libVendorSemTelephonyProps.so	property	persist.ril.supportNrModefromCp	RW accessor, radio_prop	runtime or unset	different: volatile, no history, guest default_prop	str 76c5 R+f578 W+f5d4, X:100, P:171
+libVendorSemTelephonyProps.so	property	persist.sys.locale	RW accessor, locale_prop string	runtime or unset	different: volatile, no history	str 7a06 R+dfb8 W+dff8, P:969
+libVendorSemTelephonyProps.so	property	persist.sys.omc_etcpath	RW accessor, csc_prop	runtime or unset	different: volatile, no history, guest system_prop	str 79a5 R+e028 W+e068, X:71, P:102
+libVendorSemTelephonyProps.so	property	persist.sys.timezone	RW accessor, timezone_prop string	runtime or unset	different: volatile, no history	str 7969 R+10048 W+10088, P:970
+libVendorSemTelephonyProps.so	property	ril.BRAVO	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7c70 R+e2e8 W+e344, P:40
+libVendorSemTelephonyProps.so	property	ril.CHAR	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7c7a R+e4c8 W+e524, P:40
+libVendorSemTelephonyProps.so	property	ril.LIMA	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7ca5 R+e568 W+e5c4, P:40
+libVendorSemTelephonyProps.so	property	ril.LoopbackCallFlag	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 781d R+ec08 W+ec48, P:40
+libVendorSemTelephonyProps.so	property	ril.MainStack	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 79dc R+ee98 W+eef4, P:40
+libVendorSemTelephonyProps.so	property	ril.NOVEMBER	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 79bd R+e428 W+e484, P:40
+libVendorSemTelephonyProps.so	property	ril.SIERRA	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7850 R+e388 W+e3e4, P:40
+libVendorSemTelephonyProps.so	property	ril.actdate	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 789a R+e098 W+e0d8, P:40
+libVendorSemTelephonyProps.so	property	ril.backoffstate	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7bfc R+e108 W+e2a4, P:40
+libVendorSemTelephonyProps.so	property	ril.bandList	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7832 R+fac8 W+fb00, P:40
+libVendorSemTelephonyProps.so	property	ril.call_end_cause.param	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7be3 R+e748 W+e780, P:40
+libVendorSemTelephonyProps.so	property	ril.cs_svc	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 775b R+e838 W+e894, P:40
+libVendorSemTelephonyProps.so	property	ril.currentplmn	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7689 R+d718 W+d750, P:40
+libVendorSemTelephonyProps.so	property	ril.data.limited_lte_reject	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7515 R+d018 W+d050, P:40
+libVendorSemTelephonyProps.so	property	ril.debug.cdmasupporttype	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7803 R+e8d8 W+e910, P:40
+libVendorSemTelephonyProps.so	property	ril.deviceOffRes	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7a19 R+e958 W+e9b4, P:40
+libVendorSemTelephonyProps.so	property	ril.dumptime	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 76a7 R+e9f8 W+ea38, P:40
+libVendorSemTelephonyProps.so	property	ril.enabled_5g_rf	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 78a6 R+ea68 W+eac4, P:40
+libVendorSemTelephonyProps.so	property	ril.get_band	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7d80 R+eb08 W+eb40, P:40
+libVendorSemTelephonyProps.so	property	ril.get_ca_comb	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7929 R+eb88 W+ebc0, P:40
+libVendorSemTelephonyProps.so	property	ril.ims.ltevoicesupport	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 757c R+c9a8 W+c9e0, P:40
+libVendorSemTelephonyProps.so	property	ril.init_done	RW accessor, radio_prop	per-slot progress	different: runtime writer untested	str 7870 R+fa48 W+fa80, P:40
+libVendorSemTelephonyProps.so	property	ril.iscdma	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7cae R+e6a8 W+e704, P:40
+libVendorSemTelephonyProps.so	property	ril.lte.voice.status	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 785b R+ec78 W+ecd4, P:40
+libVendorSemTelephonyProps.so	property	ril.lteband	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 78b8 R+ed18 W+ed50, P:40
+libVendorSemTelephonyProps.so	property	ril.ltenetworktype	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7939 R+ed98 W+edd0, P:40
+libVendorSemTelephonyProps.so	property	ril.ltescellbands	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 79ca R+ee18 W+ee50, P:40
+libVendorSemTelephonyProps.so	property	ril.msim.submode	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7b41 R+fee8 W+ff20, P:40
+libVendorSemTelephonyProps.so	property	ril.multisim.standby_active	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7cc7 R+10138 W+10178, P:40
+libVendorSemTelephonyProps.so	property	ril.network_manual_set.rat	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7766 R+ef38 W+ef78, P:40
+libVendorSemTelephonyProps.so	property	ril.nrnetworktype	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7467 R+efa8 W+efe0, P:40
+libVendorSemTelephonyProps.so	property	ril.phone1.mapped.md	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7623 R+f028 W+f068, P:40
+libVendorSemTelephonyProps.so	property	ril.radiostate	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 78c4 R+f138 W+f194, P:40
+libVendorSemTelephonyProps.so	property	ril.read.done	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7699 R+e608 W+e664, P:40
+libVendorSemTelephonyProps.so	property	ril.reject.rat	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7b70 R+d798 W+d7d0, P:40
+libVendorSemTelephonyProps.so	property	ril.rejectedPlmn	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7ac5 R+d818 W+d850, P:40
+libVendorSemTelephonyProps.so	property	ril.sib16.last.absTime	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 75b4 R+f1d8 W+f234, P:40
+libVendorSemTelephonyProps.so	property	ril.sib16.last.dst	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 75cb R+f278 W+f2d4, P:40
+libVendorSemTelephonyProps.so	property	ril.sib16.last.elapsedtime	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7638 R+f318 W+f374, P:40
+libVendorSemTelephonyProps.so	property	ril.sib16.last.timezone	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 794c R+f3b8 W+f414, P:40
+libVendorSemTelephonyProps.so	property	ril.signal.param	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 76b4 R+f458 W+f490, P:40
+libVendorSemTelephonyProps.so	property	ril.sim.mobility	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7c94 R+d0b8 W+d52c, P:40
+libVendorSemTelephonyProps.so	property	ril.skt.network_regist	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7744 R+d618 W+d650, P:40
+libVendorSemTelephonyProps.so	property	ril.skt.network_regist_status	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7ad6 R+d698 W+d6d0, P:40
+libVendorSemTelephonyProps.so	property	ril.ss.errorcode	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 783f R+ca28 W+cdf0, P:40
+libVendorSemTelephonyProps.so	property	ril.support.expansionemc	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 760a R+102e8 W+10344, P:40
+libVendorSemTelephonyProps.so	property	ril.support.incrementalscan	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7b7f R+f4d8 W+f534, P:40
+libVendorSemTelephonyProps.so	property	ril.supportSA	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7cb9 R+f618 W+f674, P:40
+libVendorSemTelephonyProps.so	property	ril.test.imsi	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 75fc R+fbb8 W+fbf8, P:40
+libVendorSemTelephonyProps.so	property	ril.test.plmn	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7479 R+fb48 W+fb88, P:40
+libVendorSemTelephonyProps.so	property	ril.tiantong.backoffstate	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7653 R+101a8 W+10204, P:40
+libVendorSemTelephonyProps.so	property	ril.tiantong.modem.state	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7aac R+103f8 W+10438, P:40
+libVendorSemTelephonyProps.so	property	ril.tiantong.phone.id	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7a96 R+10248 W+102a4, P:40
+libVendorSemTelephonyProps.so	property	ril.twwan911Timer	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 76e5 R+f6b8 W+f714, P:40
+libVendorSemTelephonyProps.so	property	ril.ussd.notdone	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7c83 R+f758 W+f7b4, P:40
+libVendorSemTelephonyProps.so	property	ril.vendor.inecmmode	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 759f R+e7c8 W+e808, P:40
+libVendorSemTelephonyProps.so	property	ril.volte.911call	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 756a R+c038 W+c350, P:40
+libVendorSemTelephonyProps.so	property	ro.boot.telephony.default_network_wrong	R accessor, bootloader_prop	runtime or unset	missing: no static seed	str 7d22 R+f808, P:983
+libVendorSemTelephonyProps.so	property	ro.build.type	R accessor, build_prop string	image user	provided: image, verify import	str 76f7 R+f7f8, P:1034, S prop:48
+libVendorSemTelephonyProps.so	property	ro.carrier	R accessor, exported_default_prop string	image unknown	provided: image, verify import	str 7594 R+cf28, P:1309, V prop:63
+libVendorSemTelephonyProps.so	property	ro.cdma.home.operator.alpha	RW accessor, telephony_config_prop string	rc ${ro.ril.cdma.home.operator.alpha}	missing: no rc action	str 7487 R+ffd8 W+10018, P:1488, S/init.rilcommon.rc:105
+libVendorSemTelephonyProps.so	property	ro.ril.cdma.home.operator.alpha	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7ce3 R+c858 W+c898, P:41
+libVendorSemTelephonyProps.so	property	ro.ril.cdma.home.operator.numeric	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7722 R+c8c8 W+c908, P:41
+libVendorSemTelephonyProps.so	property	ro.ril.def_network_after_check_tdscdma	RW accessor, radio_prop	rc ${ro.telephony.default_network}	missing: no rc action	str 797e R+f818 W+f858, P:41, S/init.rilcommon.rc:63
+libVendorSemTelephonyProps.so	property	ro.ril.home.operator.carrierid	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7ba8 R+c938 W+c978, P:41
+libVendorSemTelephonyProps.so	property	ro.ril.support_cdma	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 74ec R+f888 W+f8c8, P:41
+libVendorSemTelephonyProps.so	property	ro.ril.svdo	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 77c3 R+f8f8 W+f938, P:41
+libVendorSemTelephonyProps.so	property	ro.ril.svlte1x	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7a48 R+f968 W+f9a8, P:41
+libVendorSemTelephonyProps.so	property	ro.ril.telephony.default_networkmode_automatic	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 7c41 R+c628 W+c800, P:41
+libVendorSemTelephonyProps.so	property	ro.vendor.api_level	R accessor, build_vendor_prop int	image 202404	provided: image, verify import	str 7c2d R+10af8, P:1233, V prop:40
+libVendorSemTelephonyProps.so	property	ro.vendor.boot.cp_debug_level	R accessor, vendor_default_prop	rc ${ro.boot.cp_debug_level}	missing: no rc action	str 7a65 R+107f8, P:277, S/init.rilcommon.rc:87
+libVendorSemTelephonyProps.so	property	ro.vendor.boot.debug_level	R accessor, vendor_default_prop	rc ${ro.boot.debug_level}	missing: no rc action	str 7d4a R+106c8, P:277, S/init.rilcommon.rc:84
+libVendorSemTelephonyProps.so	property	ro.vendor.boot.force_upload	R accessor, vendor_default_prop	rc ${ro.boot.force_upload}	missing: no rc action	str 766d R+10808, P:277, S/init.rilcommon.rc:102
+libVendorSemTelephonyProps.so	property	ro.vendor.build.characteristics	R accessor, vendor_default_prop	rc ${ro.build.characteristics}	missing: no rc action	str 74a9 R+10818, P:277, S/init.rilcommon.rc:93
+libVendorSemTelephonyProps.so	property	ro.vendor.radio.default_network	RW accessor, vendor_radio_prop	selected network	different: helper only	str 78ed R+10828 W+109d4, V:220
+libVendorSemTelephonyProps.so	property	ro.vendor.radio.default_network_by	RW accessor, vendor_radio_prop	selection source	different: helper only	str 74c9 R+10a18 W+10a58, V:220
+libVendorSemTelephonyProps.so	property	ro.vendor.sec.radio.def_network	RW accessor, vendor_default_prop	image 9	provided: image, verify import	str 7c0d R+10a88 W+10ac8, P:277, V prop:86
+libVendorSemTelephonyProps.so	property	sys.shutdown.requested	RW accessor, exported_system_prop string	runtime or unset	different: runtime writer untested	str 7af4 R+f9d8 W+fa18, P:1404
+libVendorSemDataProps.so	property	ril.support.onDemandPdn	RW accessor, radio_prop	runtime or unset	different: runtime writer untested	str 798 R+404c W+41e4, P:40
+libsecnativefeature.so	property	mdc.omc.update_version	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 19ed, X:340, P:171
+libsecnativefeature.so	property	mdc.vendor.path	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 1a4b, X:340, P:171
+libsecnativefeature.so	property	ro.csc.countryiso_code	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str 19d0, X:79, P:171
+libsecnativefeature.so	property	ro.vendor.boot.debug_level	literal, vendor_default_prop	rc ${ro.boot.debug_level}	missing: no rc action	str 1a66, P:277, S/init.rilcommon.rc:84
+libsecnativefeature.so	property	ro.vendor.product_ship	literal, vendor_default_prop	rc ${ro.product_ship}	missing: no rc action	str 1976, P:277, S/init.rilcommon.rc:96
+libsemnativecarrierfeature.so	property	mdc.matched_code	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str ad19, X:340, P:171
+libsemnativecarrierfeature.so	property	mdc.matched_code2	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str b1a0, X:340, P:171
+libsemnativecarrierfeature.so	property	mdc.sys.sec_cid	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str bdfb, X:340, P:171
+libsemnativecarrierfeature.so	property	mdc.sys.sec_cid2	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str b058, X:340, P:171
+libsemnativecarrierfeature.so	property	mdc.sys.sec_feature	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str b6c5, X:340, P:171
+libsemnativecarrierfeature.so	property	mdc.sys.sec_feature2	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str abc0, X:340, P:171
+libsemnativecarrierfeature.so	property	mdc.sys.sec_pcid	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str b0f4, X:340, P:171
+libsemnativecarrierfeature.so	property	mdc.sys.sec_pcid2	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str be20, X:340, P:171
+libsemnativecarrierfeature.so	property	mdc.vendor.nw_path	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str afe6, X:340, P:171
+libsemnativecarrierfeature.so	property	mdc.vendor.nw_path2	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str b941, X:340, P:171
+libsemnativecarrierfeature.so	property	persist.sys.matched_code	literal, csc_prop	runtime or unset	different: volatile, no history, guest system_prop	str bae0, X:810, P:102
+libsemnativecarrierfeature.so	property	persist.sys.matched_code2	literal, csc_prop	runtime or unset	different: volatile, no history, guest system_prop	str b2e3, X:811, P:102
+libsemnativecarrierfeature.so	property	persist.sys.nw_path	literal, csc_prop	runtime or unset	different: volatile, no history, guest system_prop	str b1b2, X:812, P:102
+libsemnativecarrierfeature.so	property	persist.sys.nw_path2	literal, csc_prop	runtime or unset	different: volatile, no history, guest system_prop	str bc4c, X:813, P:102
+libsemnativecarrierfeature.so	property	persist.sys.sec_cid	literal, exported_system_prop	runtime or unset	different: volatile, no history, guest system_prop	str b48b, X:522, P:102
+libsemnativecarrierfeature.so	property	persist.sys.sec_cid2	literal, exported_system_prop	runtime or unset	different: volatile, no history, guest system_prop	str bc37, X:523, P:102
+libsemnativecarrierfeature.so	property	persist.sys.sec_pcid	literal, exported_system_prop	runtime or unset	different: volatile, no history, guest system_prop	str be0b, X:527, P:102
+libsemnativecarrierfeature.so	property	persist.sys.sec_pcid2	literal, exported_system_prop	runtime or unset	different: volatile, no history, guest system_prop	str acd4, X:528, P:102
+libsemnativecarrierfeature.so	property	ro.csc.sales_code	literal, csc_prop	runtime or unset	missing: no static seed, guest default_prop	str b582, X:82, P:171
+libsemnativecarrierfeature.so	property	ro.vendor.boot.debug_level	literal, vendor_default_prop	rc ${ro.boot.debug_level}	missing: no rc action	str bd39, P:277, S/init.rilcommon.rc:84
+libsemnativecarrierfeature.so	property	ro.vendor.product_ship	literal, vendor_default_prop	rc ${ro.product_ship}	missing: no rc action	str af67, P:277, S/init.rilcommon.rc:96
+init or supervisor	property	persist.radio.multisim.config	W, radio_control_prop string	rc ss or dsds	different: dsds forced	R, G, P:697, V/init.baseband.rc:32, V/init.baseband.rc:35
+init or supervisor	property	persist.vendor.cbd.btl_size	W, vendor_rild_prop	rc 64	different: 64 before cbd	R, G, V:30, V/init.baseband.rc:18
+init or supervisor	property	ril.singlesku_activate	W, radio_prop	rc ${persist.sys.singlesku_activate}	missing: no rc action	stock input or trigger, P:40, S/init.rilcommon.rc:123
+init or supervisor	property	ro.boot.carrierid	input or check, bootloader_prop	runtime or unset	missing: no static seed	stock input or trigger, P:983
+init or supervisor	property	ro.boot.debug_level	input or check, debug_level_prop	runtime or unset	missing: no static seed, guest bootloader_prop	stock input or trigger, X:139, P:983
+init or supervisor	property	ro.boot.force_upload	input or check, boot_force_upload_prop	runtime or unset	missing: no static seed, guest bootloader_prop	stock input or trigger, X:623, P:983
+init or supervisor	property	ro.boot.slot_suffix	input or check, exported_default_prop string	bootloader slot	different: _a required	R, G, P:1297
+init or supervisor	property	ro.build.characteristics	input or check, build_prop string	image tablet	provided: image, verify import	stock input or trigger, P:1023, S prop:114
+init or supervisor	property	ro.cdma.home.operator.alpha	W, telephony_config_prop string	rc ${ro.ril.cdma.home.operator.alpha}	missing: no rc action	stock input or trigger, P:1488, S/init.rilcommon.rc:105
+init or supervisor	property	ro.cdma.home.operator.numeric	W, telephony_config_prop string	rc ${ro.ril.cdma.home.operator.numeric}	missing: no rc action	stock input or trigger, P:1489, S/init.rilcommon.rc:108
+init or supervisor	property	ro.cold_boot_done	input or check, cold_boot_done_prop	runtime or unset	different: true forced	R, G, P:361
+init or supervisor	property	ro.home.operator.carrierid	W, default_prop	rc ${ro.ril.home.operator.carrierid}	missing: no rc action	stock input or trigger, P:171, S/init.rilcommon.rc:111
+init or supervisor	property	ro.multisim.simslotcount	input or check, radio_prop	1 or 2	different: helper only, guest default_prop	R, G, X:128, P:171
+init or supervisor	property	ro.persistent_properties.ready	input or check, persistent_properties_ready_prop	true after load	different: true check	R, G, P:181
+init or supervisor	property	ro.product.first_api_level	input or check, build_vendor_prop int	image 35	provided: image, verify import	stock input or trigger, P:1209, V prop:39
+init or supervisor	property	ro.product_ship	input or check, product_ship_prop	image true	provided: image, verify import, guest default_prop	stock input or trigger, X:138, S prop:113, P:171
+init or supervisor	property	ro.property_service.version	input or check, property_service_version_prop int	2	different: 2 check	R, G, P:1259
+init or supervisor	property	ro.radio.noril	input or check, telephony_config_prop string	image no	provided: image, verify import	stock input or trigger, P:1492, V prop:87
+init or supervisor	property	ro.ril.def_network_after_check_tdscdma	W, radio_prop	rc ${ro.telephony.default_network}	missing: no rc action	stock input or trigger, P:41, S/init.rilcommon.rc:63
+init or supervisor	property	ro.telephony.default_network	W, telephony_config_prop string	rc ${ro.ril.def_network_after_check_tdscdma} or ${ro.vendor.radio.default_network}	different: conditional G copy	R, G, P:1495, S/init.rilcommon.rc:66, V/init.vendor.rilcommon.rc:35
+init or supervisor	property	ro.treble.enabled	input or check, build_prop bool	image true	provided: image, verify import	stock input or trigger, P:1060, S prop:98
+init or supervisor	property	ro.vendor.api_level	input or check, build_vendor_prop int	image 202404	provided: image, verify import	stock input or trigger, P:1233, V prop:40
+init or supervisor	property	ro.vendor.boot.carrierid.param.offset	W, vendor_default_prop	rc ${ro.boot.carrierid.param.offset}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:72
+init or supervisor	property	ro.vendor.boot.cp_debug_level	W, vendor_default_prop	rc ${ro.boot.cp_debug_level}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:87
+init or supervisor	property	ro.vendor.boot.debug_level	W, vendor_default_prop	rc ${ro.boot.debug_level}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:84
+init or supervisor	property	ro.vendor.boot.force_upload	W, vendor_default_prop	rc ${ro.boot.force_upload}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:102
+init or supervisor	property	ro.vendor.boot.im.param.offset	W, vendor_default_prop	rc ${ro.boot.im.param.offset}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:75
+init or supervisor	property	ro.vendor.boot.me.param.offset	W, vendor_default_prop	rc ${ro.boot.me.param.offset}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:78
+init or supervisor	property	ro.vendor.boot.omcnw.param.offset	W, vendor_default_prop	rc ${ro.boot.omcnw.param.offset}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:81
+init or supervisor	property	ro.vendor.boot.sales.param.offset	W, vendor_default_prop	rc ${ro.boot.sales.param.offset}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:69
+init or supervisor	property	ro.vendor.boot.sn.param.offset	W, vendor_default_prop	rc ${ro.boot.sn.param.offset}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:90
+init or supervisor	property	ro.vendor.boot.warranty_bit	W, vendor_default_prop	rc ${ro.boot.warranty_bit}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:99
+init or supervisor	property	ro.vendor.build.characteristics	W, vendor_default_prop	rc ${ro.build.characteristics}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:93
+init or supervisor	property	ro.vendor.factory_binary	W, vendor_default_prop	rc ${ro.factory.factory_binary}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:117
+init or supervisor	property	ro.vendor.multisim.simslotcount	input or check, vendor_radio_prop	1 or 2	different: helper or snapshot fallback	R, G, V:230
+init or supervisor	property	ro.vendor.product_ship	W, vendor_default_prop	rc ${ro.product_ship}	missing: no rc action	stock input or trigger, P:277, S/init.rilcommon.rc:96
+init or supervisor	property	ro.vendor.radio.default_network	input or check, vendor_radio_prop	selected network	different: helper only	R, G, V:220
+init or supervisor	property	ro.vendor.radio.default_network_by	input or check, vendor_radio_prop	selection source	different: helper only	R, G, V:220
+init or supervisor	property	ro.vendor.sec.radio.def_network	input or check, vendor_default_prop	image 9	provided: image, verify import	stock input or trigger, P:277, V prop:86
+init or supervisor	property	servicemanager.ready	input or check, servicemanager_prop bool	true after startup	different: check manager write	R, G, P:264
+init or supervisor	property	vendor.cbd.partition	W, vendor_rild_prop	rc radio or radio${ro.boot.slot_suffix}	different: radio_a	R, G, V:31, V/init.baseband.rc:17, V/init.baseband.rc:26
+init or supervisor	property	vendor.gsm.operator.numeric	W, vendor_default_prop	rc ${gsm.operator.numeric}	missing: no rc action	stock input or trigger, P:283, S/init.rilcommon.rc:129
+init or supervisor	property	vendor.ril.product_code	W, vendor_default_prop	rc ${ril.product_code}	missing: no rc action	stock input or trigger, P:283, S/init.rilcommon.rc:114
+init or supervisor	property	vendor.vts.native_server.on	W, vendor_default_prop	rc ${vts.native_server.on}	missing: no rc action	stock input or trigger, P:283, V/init.vendor.rilcommon.rc:14
+rild, libril_sem.so	property	ril.halservice.registered.slot1	W, radio_prop	false then conditional true	different: runtime writer untested	rild +4370/+43b0, libril_sem +71568, P:40
+rild, libril_sem.so	property	ril.halservice.registered.slot2	W, radio_prop	false then conditional true	different: runtime writer untested	rild +4370/+43b0, libril_sem +71568, P:40
+rild, libril_sem.so	property	ril.phone.connected.slot1	W, radio_prop	false then conditional true	different: runtime writer untested	rild +4370/+43b0, libril_sem +797bc, P:40
+rild, libril_sem.so	property	ril.phone.connected.slot2	W, radio_prop	false then conditional true	different: runtime writer untested	rild +4370/+43b0, libril_sem +797bc, P:40
+libsec-ril.so	path	/data/FTAT	literal, conditional or linked code	optional or unknown	missing: outside trial	str 16f915
+libsec-ril.so	path	/data/local/tmp	literal, conditional or linked code	optional or unknown	missing: outside trial	str 13186d
+libsec-ril.so	file	/data/log/%s%s.log	literal, conditional or linked code	logging	blocked: read-only	str 120f68
+libsec-ril.so	file	/data/log/netlog	literal, conditional or linked code	logging	blocked: read-only	str 14d7c4
+libsec-ril.so	file	/data/log/netlog/%s_%s_%04d%02d%02d%02d%02d%02d.pcap	literal, conditional or linked code	logging	blocked: read-only	str 1436ec
+libsec-ril.so	path	/data/user_de/0/com.android.phone/shared_prefs/fdormancy.preferences_name.xml	literal, conditional or linked code	optional or unknown	missing: outside trial	str 1671b2
+libsec-ril.so	path	/data/user_de/0/com.android.providers.telephony/databases/apninfo.xml	literal, conditional or linked code	optional or unknown	missing: outside trial	str 167548
+libsec-ril.so	path	/data/user_de/0/com.android.providers.telephony/databases/fastdormancy.xml	literal, conditional or linked code	optional or unknown	missing: outside trial	str 14f9ce
+libsec-ril.so	path	/data/user_de/0/com.android.providers.telephony/shared_prefs/simprof.preferences_name.xml	literal, conditional or linked code	optional or unknown	missing: outside trial	str 169d4a
+libsec-ril.so	path	/data/vendor	literal, conditional or linked code	optional or unknown	missing: outside trial	str 149afd
+libsec-ril.so	file	/data/vendor/log	literal, conditional or linked code	logging	blocked: read-only	str 12f462
+libsec-ril.so	file	/data/vendor/log/err/apninfo.xml	literal, conditional or linked code	logging	blocked: read-only	str 13c8bc
+libsec-ril.so	file	/data/vendor/log/err/fastdormancy.xml	literal, conditional or linked code	logging	blocked: read-only	str 1305c5
+libsec-ril.so	file	/data/vendor/log/err/ipcdump_%s.bin	literal, conditional or linked code	logging	blocked: read-only	str 1350c0
+libsec-ril.so	file	/data/vendor/log/err/ipcdump_%s_%s.bin	literal, conditional or linked code	logging	blocked: read-only	str 13295c
+libsec-ril.so	file	/data/vendor/log/err/qmidump_%s.bin	literal, conditional or linked code	logging	blocked: read-only	str 14f4f5
+libsec-ril.so	file	/data/vendor/log/err/qmidump_%s_%s.bin	literal, conditional or linked code	logging	blocked: read-only	str 12b1e1
+libsec-ril.so	file	/data/vendor/log/err/rild_heap_dump_%s.log	literal, conditional or linked code	logging	blocked: read-only	str 147d63
+libsec-ril.so	file	/data/vendor/secradio/.cid_semaphore	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 12d449
+libsec-ril.so	file	/data/vendor/secradio/.data_usage_rx	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 16e8ae
+libsec-ril.so	file	/data/vendor/secradio/.data_usage_tx	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 16e8d3
+libsec-ril.so	file	/data/vendor/secradio/.ipv6_interface_identifier	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 121e4c
+libsec-ril.so	file	/data/vendor/secradio/.ipv6_prefix	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 13e334
+libsec-ril.so	file	/data/vendor/secradio/ccfh	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 12d36f
+libsec-ril.so	file	/data/vendor/secradio/datacallCid.db	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 136a60
+libsec-ril.so	file	/data/vendor/secradio/mbimsms.db	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 12476c
+libsec-ril.so	file	/data/vendor/secradio/opname.db	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 15c844
+libsec-ril.so	file	/data/vendor/secradio/opname2.db	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 14480e
+libsec-ril.so	file	/data/vendor/secradio/sem_database_0.db	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 1542b1
+libsec-ril.so	file	/data/vendor/secradio/sem_database_1.db	literal, conditional or linked code	radio workspace	different: writable parent, no history	str 1542d9
+libsec-ril.so	device	/dev/bus/usb/%03d	literal, conditional or linked code	kernel candidate	blocked: outside trial	str 1236f0
+libsec-ril.so	device	/dev/bus/usb/%03d/%s	literal, conditional or linked code	kernel candidate	blocked: outside trial	str 150824
+libsec-ril.so	device	/dev/isdbt	literal, conditional or linked code	kernel candidate	blocked: outside trial	str 14ca48
+libsec-ril.so	device	/dev/mbin1	literal, conditional or linked code	kernel candidate	blocked: outside trial	str 138ebb
+libsec-ril.so	device	/dev/nr_boot0	literal, conditional or linked code	kernel candidate	blocked: outside trial	str 124f38
+libsec-ril.so	device	/dev/nr_rfs0	literal, conditional or linked code	kernel candidate	blocked: outside trial	str 1499a3
+libsec-ril.so	device	/dev/ttyHS3	literal, conditional or linked code	kernel candidate	blocked: outside trial	str 150bed
+libsec-ril.so	device	/dev/usbmon%d	literal, conditional or linked code	kernel candidate	blocked: outside trial	str 120e5a
+libsec-ril.so	file	/efs/FactoryApp/eID	0664 system:radio	init	different: RAM only, existence unknown	str 155ba5, S/init.rilcommon.rc
+libsec-ril.so	file	/efs/FactoryApp/keystr	literal, conditional or linked code	factory or runtime	different: RAM only, existence unknown	str 12fb6a
+libsec-ril.so	file	/efs/FactoryApp/serial_no	literal, conditional or linked code	factory or runtime	different: RAM only, existence unknown	str 13ba98
+libsec-ril.so	file	/efs/imei/mps_code.dat	literal, conditional or linked code	factory or runtime	different: RAM only, existence unknown	str 124187
+libsec-ril.so	file	/efs/imei/replace_code.dat	0664 radio:system	init	different: RAM only, existence unknown	str 132421, S/init.rilcommon.rc
+libsec-ril.so	file	/efs/imei/selective	literal, conditional or linked code	factory or runtime	different: RAM only, existence unknown	str 121c0f
+libsec-ril.so	file	/efs/sec_efs/block_ipv6	literal, conditional or linked code	factory or runtime	different: RAM only, existence unknown	str 14c292
+libsec-ril.so	path	/etc/ethers	literal, conditional or linked code	image	missing: path or pattern	str 1495a2
+libsec-ril.so	file	/mnt/vendor/efs/DAK/sakeccert0.der	literal, conditional or linked code	factory or runtime	different: RAM only, existence unknown	str 156354
+libsec-ril.so	file	/mnt/vendor/efs/esim.prop	literal, conditional or linked code	factory or runtime	different: RAM only, existence unknown	str 12d308
+libsec-ril.so	file	/mnt/vendor/efs/mep_mode	literal, conditional or linked code	factory or runtime	different: RAM only, existence unknown	str 12a81e
+libsec-ril.so	file	/mnt/vendor/efs/mps_code.dat	literal, conditional or linked code	factory or runtime	different: RAM only, existence unknown	str 14a0f1
+libsec-ril.so	path	/odm/etc/omc	literal, conditional or linked code	optional or unknown	missing: outside trial	str 15caa5
+libsec-ril.so	procfs	/proc/%d/cmdline	literal, conditional or linked code	kernel	different: private proc, read-only	str 165de0
+libsec-ril.so	procfs	/proc/%d/fd/%d	literal, conditional or linked code	kernel	different: private proc, read-only	str 12a56f
+libsec-ril.so	procfs	/proc/kmsg	literal, conditional or linked code	kernel	different: private proc, read-only	str 1437e1
+libsec-ril.so	procfs	/proc/net/if_inet6	literal, conditional or linked code	kernel	different: private proc, read-only	str 137e10
+libsec-ril.so	procfs	/proc/net/ipv6_route	literal, conditional or linked code	kernel	different: private proc, read-only	str 1295f6
+libsec-ril.so	procfs	/proc/net/xt_qtaguid/iface_stat_fmt	literal, conditional or linked code	kernel	different: private proc, read-only	str 14294f
+libsec-ril.so	procfs	/proc/self/exe	literal, conditional or linked code	kernel	different: private proc, read-only	str 127e71
+libsec-ril.so	procfs	/proc/self/maps	literal, conditional or linked code	kernel	different: private proc, read-only	str 12595d
+libsec-ril.so	procfs	/proc/self/task/%d/comm	literal, conditional or linked code	kernel	different: private proc, read-only	str 12a642
+libsec-ril.so	procfs	/proc/sys/net/ipv4/tcp_netpm	literal, conditional or linked code	kernel	different: private proc, read-only	str 1513ef
+libsec-ril.so	procfs	/proc/sys/net/ipv4/tcp_netpm_ifdevs	literal, conditional or linked code	kernel	different: private proc, read-only	str 1218ab
+libsec-ril.so	procfs	/proc/sys/net/ipv6/conf/%s/accept_dad	literal, conditional or linked code	kernel	different: private proc, read-only	str 15dd37
+libsec-ril.so	procfs	/proc/sys/net/ipv6/conf/%s/accept_ra	literal, conditional or linked code	kernel	different: private proc, read-only	str 12ba5c
+libsec-ril.so	procfs	/proc/sys/net/ipv6/conf/%s/accept_ra_defrtr	literal, conditional or linked code	kernel	different: private proc, read-only	str 122aec
+libsec-ril.so	procfs	/proc/sys/net/ipv6/conf/%s/autoconf	literal, conditional or linked code	kernel	different: private proc, read-only	str 13095f
+libsec-ril.so	procfs	/proc/sys/net/ipv6/conf/%s/dad_transmits	literal, conditional or linked code	kernel	different: private proc, read-only	str 145ddf
+libsec-ril.so	procfs	/proc/sys/net/ipv6/conf/%s/disable_ipv6	literal, conditional or linked code	kernel	different: private proc, read-only	str 14d719
+libsec-ril.so	procfs	/proc/sys/net/ipv6/conf/%s/forwarding	literal, conditional or linked code	kernel	different: private proc, read-only	str 164f89
+libsec-ril.so	procfs	/proc/sys/net/ipv6/conf/%s/mtu	literal, conditional or linked code	kernel	different: private proc, read-only	str 124d1c
+libsec-ril.so	procfs	/proc/sys/net/ipv6/conf/%s/router_solicitations	literal, conditional or linked code	kernel	different: private proc, read-only	str 124cec
+libsec-ril.so	procfs	/proc/sys/net/optr	literal, conditional or linked code	kernel	different: private proc, read-only	str 130948
+libsec-ril.so	procfs	/proc/uptime	literal, conditional or linked code	kernel	different: private proc, read-only	str 14d87e
+libsec-ril.so	path	/product/omc	literal, conditional or linked code	optional or unknown	missing: outside trial	str 14e90e
+libsec-ril.so	sysfs	/sys/class/lcd/panel/mipi_switch	literal, conditional or linked code	kernel	missing: no host sysfs	str 1207f2
+libsec-ril.so	sysfs	/sys/class/mstldo/mst_drv/support	literal, conditional or linked code	kernel	missing: no host sysfs	str 15d1bc
+libsec-ril.so	sysfs	/sys/class/net/%s/bridge/%s	literal, conditional or linked code	kernel	missing: no host sysfs	str 12bac2
+libsec-ril.so	sysfs	/sys/class/net/%s/brif	literal, conditional or linked code	kernel	missing: no host sysfs	str 145e27
+libsec-ril.so	sysfs	/sys/class/net/%s/dsa/tagging	literal, conditional or linked code	kernel	missing: no host sysfs	str 165a32
+libsec-ril.so	sysfs	/sys/class/net/%s/statistics/%s	literal, conditional or linked code	kernel	missing: no host sysfs	str 16a81b
+libsec-ril.so	sysfs	/sys/class/net/%s/type	literal, conditional or linked code	kernel	missing: no host sysfs	str 12ee9d
+libsec-ril.so	sysfs	/sys/class/net/%s/wireless	literal, conditional or linked code	kernel	missing: no host sysfs	str 15c3c5
+libsec-ril.so	sysfs	/sys/class/nfc/nfc_support	literal, conditional or linked code	kernel	missing: no host sysfs	str 11f4b8
+libsec-ril.so	sysfs	/sys/class/nfc_sec/nfc_support	literal, conditional or linked code	kernel	missing: no host sysfs	str 1324a5
+libsec-ril.so	sysfs	/sys/class/power_supply/battery/voltage_now	literal, conditional or linked code	kernel	missing: no host sysfs	str 130373
+libsec-ril.so	path	/system/csc	literal, conditional or linked code	image	missing: path or pattern	str 1424aa
+libsec-ril.so	path	/system/etc	literal, conditional or linked code	image	provided: read-only	str 13fe4a
+libsec-ril.so	path	/system/omc	literal, conditional or linked code	image	missing: path or pattern	str 12ce2c
+libsec-ril.so	path	/vendor/etc/locale/plmn_delta_%s.bin	literal, conditional or linked code	image	missing: path or pattern	str 15c864
+libsec-ril.so	path	/vendor/etc/mtu-conf.xml	literal, conditional or linked code	image	provided: read-only	str 137efc
+libsec-ril.so	path	/vendor/etc/mvno_list.xml	literal, conditional or linked code	image	provided: read-only	str 16864d
+libsec-ril.so	path	/vendor/etc/pdpcnt-conf.xml	literal, conditional or linked code	image	provided: read-only	str 156a4d
+libsec-ril.so	path	/vendor/etc/plmn_delta.bin	literal, conditional or linked code	image	provided: read-only	str 15493b
+libsec-ril.so	path	/vendor/etc/plmn_delta_attaio.bin	literal, conditional or linked code	image	provided: read-only	str 15234b
+libsec-ril.so	path	/vendor/etc/plmn_delta_chn.bin	literal, conditional or linked code	image	missing: path or pattern	str 154956
+libsec-ril.so	path	/vendor/etc/plmn_delta_hktw.bin	literal, conditional or linked code	image	provided: read-only	str 1650cf
+libsec-ril.so	path	/vendor/etc/plmn_delta_jpnkdi.bin	literal, conditional or linked code	image	missing: path or pattern	str 14154e
+libsec-ril.so	path	/vendor/etc/plmn_delta_jpnrkt.bin	literal, conditional or linked code	image	missing: path or pattern	str 133231
+libsec-ril.so	path	/vendor/etc/plmn_delta_ltn.bin	literal, conditional or linked code	image	provided: read-only	str 13ed98
+libsec-ril.so	path	/vendor/etc/plmn_delta_usagsm.bin	literal, conditional or linked code	image	provided: read-only	str 16289c
+libsec-ril.so	path	/vendor/etc/plmn_se13_prebuilt.bin	literal, conditional or linked code	image	provided: read-only	str 14b072
+libsec-ril.so	path	/vendor/firmware	literal, conditional or linked code	image	provided: read-only	str 144927
+cbd	file	/data/vendor/log/cbd/err	literal, conditional or linked code	logging	blocked: read-only	str 1fd5
+cbd	file	/data/vendor/ramdump/remoteproc-mss-md.elf	literal, conditional or linked code	logging	blocked: read-only	str 3a8d
+cbd	device	/dev/%s	literal, conditional or linked code	kernel candidate	different: only listed expansions	str 1f11
+cbd	device	/dev/block/%s	literal, conditional or linked code	kernel candidate	different: only listed expansions	str 6a35
+cbd	device	/dev/block/by-name/modem	literal, conditional or linked code	kernel candidate	blocked: outside trial	str 1a1c
+stock trigger	property	persist.sys.cpboot	R, system_prop	runtime or unset	different: volatile, no history	S/init.rilchip.slsi.rc:7, P:102
+stock trigger	property	telephony.lteOnCdmaDevice	R, telephony_config_prop int	runtime or unset	missing: no static seed	S/init.rilchip.slsi.rc:22, P:1498
+stock trigger	property	init.svc.netd	R, init_service_status_private_prop string	runtime or unset	missing: no static seed	S/init.rilcommon.rc:51, P:921
+stock trigger	property	ro.vendor.use_data_netmgrd	R, vendor_default_prop	runtime or unset	missing: no static seed	S restart_radio_process.sh, P:277
+stock trigger	property	vendor.charon.exec	R, vendor_ims_prop	runtime or unset	missing: no static seed	V/init.s5e8855.rc, V:47
+stock trigger	property	vendor.pktrouter	R, vendor_ims_prop	runtime or unset	missing: no static seed	V/init.s5e8855.rc, V:48
+vendor.samsung_slsi.hardware.radio	HIDL	hwbinder	empty override, no instance	VINTF	missing: no service expected	vendor.samsung.hardware.radio.exclude.slsi.xml
+eris	directory	/data/misc/eris	0770 system:system	init	missing: no eris	S/init.rilepdg.rc:8
+charonservice	directory	/data/vendor/misc/vpn	0771 radio:system	init	missing: no charon	V/init.s5e8855.rc
+Bionic	environment	ANDROID_NO_USE_FWMARK_CLIENT	root-only branch	optional	missing: irrelevant for radio	FwmarkClient.cpp:55
+cbd	sysfs	/sys/devices/platform/cpif	no recursive visibility needed	kernel	different: slot snapshot only	H
+libsec-ril.so	file	<NV root>/.nv_data.bak	backup candidate	Nv::Init	different: inspect access in RAM only	+2498bc
+libsec-ril.so	file	<NV root>/.nv_state	checksum state, chmod possible	Nv::Init	different: inspect access in RAM only	+2498fc/+24a810
+libsec-ril.so	file	<NV root>/.nv_core.bak	conditional secure root	Nv::Init	different: cpefs absent, no real device	+249960/+249970
+libsec-ril.so	file	<NV path>.md5	checksum sidecars	Nv::Init	different: no guest ownership fixup for sidecars	+2498dc/+24994c/+24999c, H
+libsec-ril.so	file	<NV root>/nv.log	generated log path candidate	Nv::Init	different: private RAM only	+2499a4
+libsec-ril.so	property	ril.init_done	RW via slot accessors, radio_prop	per-slot progress	different: no external producer required	+3bf930/+3bf950, P:40
+libnetd_client.so	socket	/dev/socket/fwmarkd	connect, pass fd for marking	netd	missing: failed connect tolerated	ELF string, FwmarkClient.cpp:77
+libnetd_client.so	socket	/dev/socket/dnsproxyd	resolver path	netd and resolver	missing: no Android DNS assumed	ELF string, S/netd.rc
+android.hardware.radio	HIDL	hwbinder	empty override, no instance	VINTF	missing: no service expected	vendor.samsung.hardware.radio_manifest_2_202404.xml
+android.hardware.radio.deprecated	HIDL	hwbinder	empty override, no instance	VINTF	missing: no service expected	V radio manifest fragments

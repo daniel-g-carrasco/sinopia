@@ -1,0 +1,64 @@
+SPDX-License-Identifier: LGPL-2.1-or-later
+Source: GStreamer gst-plugins-base 1.28.5. See README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+gl: egl: a dma-buf format listed without modifiers is for external textures, unless RGB or grey
+
+When EGL lists a dma-buf format and tells no modifier for it, the library
+made up one, linear and fit for a 2D texture, in four places. With Mesa's
+Zink that is every YUV format: Zink has modifiers only for the formats it
+has as Vulkan ones, and without modifiers Mesa has nowhere to say "external
+only". The direct dma-buf uploader then offered NV12 as an RGBA 2D texture;
+reading such a texture back (gldownload, as WebKitGTK does to copy a film
+into a canvas) writes outside the mapped memory and the process ends in
+free(): invalid pointer, SIGSEGV or SIGBUS.
+
+Record the implicit modifier once, where the list is built, and mark it
+external-only unless GStreamer knows the format as RGB or grey. The four
+places then find it like any other modifier, and the uploader offers such
+a format as an external texture, which glcolorconvert turns into a 2D one.
+
+Found on a Samsung Galaxy Tab S10 FE (Xclipse 540, RADV, Zink of Mesa
+26.0.7) with GStreamer 1.28.5; main has the same code.
+---
+--- a/gst-libs/gst/gl/egl/gstglcontext_egl.c
++++ b/gst-libs/gst/gl/egl/gstglcontext_egl.c
+@@ -1620,6 +1620,17 @@
+     g_array_unref (format->modifiers);
+ }
+ 
++static gboolean
++_dma_format_fits_2d_texture (guint32 fourcc)
++{
++  const GstVideoFormatInfo *info =
++      gst_video_format_get_info (gst_video_dma_drm_format_to_gst_format (fourcc,
++          DRM_FORMAT_MOD_LINEAR));
++
++  return GST_VIDEO_FORMAT_INFO_IS_RGB (info)
++      || GST_VIDEO_FORMAT_INFO_IS_GRAY (info);
++}
++
+ /**
+  * gst_gl_context_egl_get_dma_formats: (skip)
+  * @context: A #GstGLContextEGL object
+@@ -1764,6 +1775,20 @@
+         modifier->modifier = modifiers[j];
+         modifier->external_only = ext_only[j];
+       }
++    } else {
++      /* No modifier is told for this format: the image can be imported with
++       * the implicit one, and nothing tells whether as a 2D texture or as an
++       * external one only. Only a format known as RGB or grey is taken as fit
++       * for a 2D texture: GL_OES_EGL_image does not promise that for a YUV
++       * image, and Mesa, which converts YUV for external samplers only, tells
++       * so with this flag wherever it has modifiers to list. */
++      GstGLDmaModifier implicit = { DRM_FORMAT_MOD_LINEAR,
++        !_dma_format_fits_2d_texture (formats[i])
++      };
++
++      dma_frmt.modifiers = g_array_sized_new (FALSE, FALSE,
++          sizeof (GstGLDmaModifier), 1);
++      g_array_append_val (dma_frmt.modifiers, implicit);
+     }
+ 
+     g_array_append_val (dma_formats, dma_frmt);

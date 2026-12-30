@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Samsung's Wi-Fi driver creates five more interfaces next to wlan0 (Wi-Fi Direct, hotspot, NAN and two
+# spares). NetworkManager takes them for Wi-Fi cards and tries to connect through them: only wlan0 is one.
+SUBSYSTEM=="net", KERNEL=="p2p0|swlan0|wifi-aware0|wlan2|wlan3", ENV{NM_UNMANAGED}="1"

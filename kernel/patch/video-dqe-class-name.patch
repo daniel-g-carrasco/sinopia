@@ -1,0 +1,24 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+The name of the "dqe" class no longer lives on the stack of the function that creates it.
+
+dqe_init_resources() passed a local array to class_create(). class_create() does not copy
+the name, it keeps the pointer: once the function returns, the class name points to stack
+memory that is no longer its own. When the kernel announces the device
+/devices/virtual/dqe/dqe (SUBSYSTEM=<class name>) it reads that memory: if it has been
+freed in the meantime, the kernel panics. One "udevadm trigger" is enough, that is, the
+start of any system with udev: seen on 2026-12-28 with openSUSE Leap 16.1.
+
+--- a/exynos/soc-series/s-android15/drivers/dpu/exynos_drm_dqe.c
++++ b/exynos/soc-series/s-android15/drivers/dpu/exynos_drm_dqe.c
+@@ -1547,7 +1547,7 @@
+ 	}
+ 
+ 	if (!dqe_cls)
+-		dqe_cls = class_create(name);
++		dqe_cls = class_create("dqe");
+ 	if (IS_ERR_OR_NULL(dqe_cls)) {
+ 		dqe_err(dqe, "failed to create dqe class\n");
+ 		goto err;

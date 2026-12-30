@@ -1,0 +1,149 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tells Samsung's Wi-Fi driver which country it is in, and stops its diagnostic dumps.
+
+The driver (scsc_wlan) keeps its own regulatory domain and starts in the world
+one: channels 12 and 13 and the whole 5 GHz band are listen-only. It ignores the
+kernel's usual hint ("iw reg set"); the country reaches it the way Android's
+Wi-Fi HAL sends it, an nl80211 vendor command. The command is refused while the
+interface is down, and the driver remembers the country until the next boot: so
+this waits for the interface to come up, sets the country once and ends.
+
+The country is the two letters in /etc/sinopia/wifi-country or, without that
+file, the country of the system's time zone. With neither, the world domain
+stays.
+
+The dumps: every received frame that is too short makes the driver collect
+megabytes of firmware memory for a daemon that only exists in Android, and log
+some fifty lines about it. That happens a few times a minute on an ordinary
+network.
+"""
+import pathlib
+import re
+import socket
+import struct
+import sys
+
+INTERFACE = "wlan0"
+COUNTRY_FILE = pathlib.Path("/etc/sinopia/wifi-country")
+LOCALTIME = pathlib.Path("/etc/localtime")
+ZONES = pathlib.Path("/usr/share/zoneinfo")
+DUMPS_OFF = pathlib.Path("/sys/module/scsc_log_collection/parameters/sable_collection_off")
+
+# Netlink (linux/netlink.h, linux/genetlink.h, linux/rtnetlink.h)
+NETLINK_ROUTE, NETLINK_GENERIC = 0, 16
+RTMGRP_LINK = 1
+NLM_F_REQUEST, NLM_F_ACK = 1, 4
+NLMSG_ERROR = 2
+GENL_ID_CTRL, CTRL_CMD_GETFAMILY = 16, 3
+CTRL_ATTR_FAMILY_ID, CTRL_ATTR_FAMILY_NAME = 1, 2
+NLA_F_NESTED = 0x8000
+# nl80211 (linux/nl80211.h)
+NL80211_CMD_VENDOR = 103
+NL80211_ATTR_IFINDEX = 3
+NL80211_ATTR_VENDOR_ID, NL80211_ATTR_VENDOR_SUBCMD, NL80211_ATTR_VENDOR_DATA = 195, 196, 197
+# The driver's vendor commands (drivers/net/wireless/scsc/nl80211_vendor.h)
+OUI_GOOGLE = 0x001A11
+SUBCMD_SET_COUNTRY_CODE = 0x1017
+ATTRIBUTE_COUNTRY_CODE = 1
+
+
+def say(text):
+    print(f"sinopia-wifi: {text}", flush=True)
+
+
+def country():
+    try:
+        code = COUNTRY_FILE.read_text().strip().upper()
+    except OSError:
+        code = ""
+    if code:
+        return code if re.fullmatch("[A-Z]{2}", code) else None
+    try:
+        zone = str(LOCALTIME.resolve().relative_to(ZONES))
+        for line in (ZONES / "zone.tab").read_text().splitlines():
+            fields = line.split("\t")
+            if len(fields) >= 3 and fields[2] == zone:
+                return fields[0]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def attribute(kind, payload):
+    length = 4 + len(payload)
+    return struct.pack("HH", length, kind) + payload + b"\0" * (-length % 4)
+
+
+def request(sock, family, command, attributes, sequence):
+    """Send one generic netlink command; return (errno, reply payload)."""
+    body = struct.pack("BBH", command, 1, 0) + attributes
+    sock.send(struct.pack("IHHII", 16 + len(body), family, NLM_F_REQUEST | NLM_F_ACK, sequence, 0) + body)
+    while True:
+        data = sock.recv(65536)
+        offset = 0
+        while offset < len(data):
+            length, kind, _flags, replied, _pid = struct.unpack_from("IHHII", data, offset)
+            payload = data[offset + 16:offset + length]
+            offset += (length + 3) & ~3
+            if replied != sequence:
+                continue
+            if kind == NLMSG_ERROR:
+                return -struct.unpack_from("i", payload)[0], b""
+            return 0, payload
+
+
+def nl80211_family(sock):
+    error, reply = request(sock, GENL_ID_CTRL, CTRL_CMD_GETFAMILY,
+                           attribute(CTRL_ATTR_FAMILY_NAME, b"nl80211\0"), 1)
+    offset = 4
+    while not error and offset < len(reply):
+        length, kind = struct.unpack_from("HH", reply, offset)
+        if kind == CTRL_ATTR_FAMILY_ID:
+            return struct.unpack_from("H", reply, offset + 4)[0]
+        offset += (length + 3) & ~3
+    return None
+
+
+def set_country(code):
+    """Return 0, or the errno the driver answered with."""
+    try:
+        index = socket.if_nametoindex(INTERFACE)
+    except OSError as error:
+        return error.errno
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_GENERIC) as sock:
+        sock.bind((0, 0))
+        family = nl80211_family(sock)
+        if family is None:
+            return 1
+        attributes = (attribute(NL80211_ATTR_IFINDEX, struct.pack("I", index))
+                      + attribute(NL80211_ATTR_VENDOR_ID, struct.pack("I", OUI_GOOGLE))
+                      + attribute(NL80211_ATTR_VENDOR_SUBCMD, struct.pack("I", SUBCMD_SET_COUNTRY_CODE))
+                      + attribute(NL80211_ATTR_VENDOR_DATA | NLA_F_NESTED,
+                                  attribute(ATTRIBUTE_COUNTRY_CODE, code.encode("ascii"))))
+        error, _reply = request(sock, family, NL80211_CMD_VENDOR, attributes, 2)
+        return error
+
+
+def main():
+    try:
+        DUMPS_OFF.write_text("Y")
+        say("driver dumps off")
+    except OSError as error:
+        say(f"driver dumps left on: {error}")
+
+    code = country()
+    if code is None:
+        say(f"no country: neither {COUNTRY_FILE} nor a time zone with one; the world domain stays")
+        return 0
+    # Subscribed before the first try, so a link that comes up meanwhile is not missed.
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_ROUTE) as links:
+        links.bind((0, RTMGRP_LINK))
+        while set_country(code):
+            links.recv(65536)
+    say(f"country {code}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

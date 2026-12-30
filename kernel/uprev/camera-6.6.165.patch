@@ -1,0 +1,17 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-30.
+
+Use the kernel MIN and MAX macros in the AYH3 camera drivers.
+
+--- a/exynos/external-modules/camera/camera/include/is-type.h
++++ b/exynos/external-modules/camera/camera/include/is-type.h
+@@ -122,8 +122,6 @@
+ #define CONVRES(src, src_max, tar_max) \
+ 	((src <= 0) ? (0) : ((src * tar_max + (src_max >> 1)) / src_max))
+ 
+-#define MIN(a, b)	(((a) < (b)) ? (a) : (b))
+-#define MAX(a, b)	(((a) > (b)) ? (a) : (b))
+ 
+ #define ZERO_IF_NEG(val) ((val) > 0 ? (val) : 0)
+ 

@@ -1,0 +1,1212 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+diff --git a/Makefile b/Makefile
+index 68854aff52..2c1eecc258 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1580,7 +1580,6 @@ mxsrc:= $(srctree)/../../kernel/exynos/device/mx/mx8855
+ legoclean:
+ 	$(Q)$(CONFIG_SHELL) $(mxsrc)/scripts/lego/kclean.sh $(mxsrc)/.legofile
+ 
+-clean: archclean vmlinuxclean resolve_btfids_clean
+ clean: archclean vmlinuxclean resolve_btfids_clean objtool_clean
+ 
+ # mrproper - Delete all generated files, including .config
+diff --git a/arch/arm64/kernel/probes/kprobes.c b/arch/arm64/kernel/probes/kprobes.c
+index 8c906250c5..6947421548 100644
+--- a/arch/arm64/kernel/probes/kprobes.c
++++ b/arch/arm64/kernel/probes/kprobes.c
+@@ -143,6 +143,9 @@ void *alloc_insn_page(void)
+ 	if (!addr)
+ 		return NULL;
+ 	set_memory_rox((unsigned long)addr, 1);
++#ifdef CONFIG_RKP
++	uh_call(UH_APP_RKP, RKP_KPROBE_PAGE, (u64)addr, PAGE_SIZE, 0, 0);
++#endif
+ 	return addr;
+ }
+ 
+diff --git a/arch/arm64/kvm/hyp/nvhe/hyp-main.c b/arch/arm64/kvm/hyp/nvhe/hyp-main.c
+index 0fcad382ea..8189a6c7c2 100644
+--- a/arch/arm64/kvm/hyp/nvhe/hyp-main.c
++++ b/arch/arm64/kvm/hyp/nvhe/hyp-main.c
+@@ -950,12 +950,6 @@ static struct kvm_vcpu *__get_host_hyp_vcpus(struct kvm_vcpu *arg,
+ 		__get_host_hyp_vcpus(__vcpu, hyp_vcpup);			\
+ 	})
+ 
+-static bool is_vcpu_runnable(struct pkvm_hyp_vcpu *hyp_vcpu)
+-{
+-	return (!pkvm_hyp_vcpu_is_protected(hyp_vcpu) ||
+-		hyp_vcpu->power_state == PSCI_0_2_AFFINITY_LEVEL_ON);
+-}
+-
+ static void handle___kvm_vcpu_run(struct kvm_cpu_context *host_ctxt)
+ {
+ 	struct pkvm_hyp_vcpu *hyp_vcpu;
+diff --git a/arch/arm64/net/bpf_jit_comp.c b/arch/arm64/net/bpf_jit_comp.c
+index a03bc7d2bc..b32952297e 100644
+--- a/arch/arm64/net/bpf_jit_comp.c
++++ b/arch/arm64/net/bpf_jit_comp.c
+@@ -1737,6 +1737,9 @@ struct bpf_prog *bpf_int_jit_compile(struct bpf_prog *prog)
+ 	prog->bpf_func = (void *)ctx.image + cfi_get_offset();
+ 	prog->jited = 1;
+ 	prog->jited_len = prog_size - cfi_get_offset();
++#ifdef CONFIG_RKP
++	uh_call(UH_APP_RKP, RKP_BPF_LOAD, (u64)header, (u64)header->size, 0, 0);
++#endif
+ 
+ 	if (!prog->is_func || extra_pass) {
+ 		int i;
+diff --git a/drivers/block/loop.c b/drivers/block/loop.c
+index a466109145..479c5a62b5 100644
+--- a/drivers/block/loop.c
++++ b/drivers/block/loop.c
+@@ -34,6 +34,7 @@
+ #include <linux/statfs.h>
+ #include <linux/uaccess.h>
+ #include <linux/loop.h>
++#include <trace/hooks/blk.h>
+ 
+ #define LOOP_IDLE_WORKER_TIMEOUT (60 * HZ)
+ #define LOOP_DEFAULT_HW_Q_DEPTH 128
+diff --git a/drivers/hid/hid-multitouch.c b/drivers/hid/hid-multitouch.c
+index 8a46390796..32d2caa893 100644
+--- a/drivers/hid/hid-multitouch.c
++++ b/drivers/hid/hid-multitouch.c
+@@ -453,7 +453,6 @@ static void mt_get_feature(struct hid_device *hdev, struct hid_report *report)
+ 	int ret;
+ 	u32 size = hid_report_len(report);
+ 	u8 *buf;
+-	struct hid_report_enum *rep_enum;
+ 
+ 	/*
+ 	 * Do not fetch the feature report if the device has been explicitly
+diff --git a/drivers/md/dm-verity-debug.c b/drivers/md/dm-verity-debug.c
+index 5c24289a5e..d0b787fb03 100644
+--- a/drivers/md/dm-verity-debug.c
++++ b/drivers/md/dm-verity-debug.c
+@@ -14,7 +14,6 @@
+ 
+ #define DM_VERITY_DEFAULT_PREFETCH_SIZE 262144
+ 
+-#define DM_VERITY_MAX_CORRUPTED_ERRS 100
+ 
+ struct blks_info *b_info;
+ 
+@@ -271,7 +270,7 @@ int verity_handle_err_hex_debug(struct dm_verity *v,
+ 	struct dm_buffer *buf;
+ 	struct mapped_device *md = dm_table_get_md(v->ti->table);
+ 
+-	int i;
++	int i, ce;
+ 	char hex_str[65] = {
+ 		0,
+ 	};
+@@ -290,11 +289,10 @@ int verity_handle_err_hex_debug(struct dm_verity *v,
+ 	}
+  #endif
+ 
+-	if (v->corrupted_errs >= DM_VERITY_MAX_CORRUPTED_ERRS)
++	ce = verity_reserve_corruption_report(v);
++	if (!ce)
+ 		goto out;
+ 
+-	v->corrupted_errs++;
+-
+ 	switch (type) {
+ 	case DM_VERITY_BLOCK_TYPE_DATA:
+ 		type_str = "data";
+@@ -336,7 +334,7 @@ int verity_handle_err_hex_debug(struct dm_verity *v,
+ 
+ 	panic("dmv corrupt");
+ 
+-	if (v->corrupted_errs == DM_VERITY_MAX_CORRUPTED_ERRS)
++	if (ce == DM_VERITY_MAX_CORRUPTED_ERRS)
+ 		DMERR("%s: reached maximum errors", v->data_dev->name);
+ 
+ 	snprintf(verity_env, DM_VERITY_ENV_LENGTH, "%s=%d,%llu",
+diff --git a/drivers/md/dm-verity-target.c b/drivers/md/dm-verity-target.c
+index 8e097a8f9c..1d324cd0b9 100644
+--- a/drivers/md/dm-verity-target.c
++++ b/drivers/md/dm-verity-target.c
+@@ -32,7 +32,6 @@
+ #define DM_VERITY_DEFAULT_PREFETCH_SIZE	262144
+ #define DM_VERITY_USE_BH_DEFAULT_BYTES	8192
+ 
+-#define DM_VERITY_MAX_CORRUPTED_ERRS	100
+ 
+ #define DM_VERITY_OPT_LOGGING		"ignore_corruption"
+ #define DM_VERITY_OPT_RESTART		"restart_on_corruption"
+@@ -295,11 +294,9 @@ static int verity_handle_err(struct dm_verity *v, enum verity_block_type type,
+ 	/* Corruption should be visible in device status in all modes */
+ 	v->hash_failed = true;
+ 
+-	ce = atomic_read(&v->corrupted_errs);
+-	do {
+-		if (ce >= DM_VERITY_MAX_CORRUPTED_ERRS)
+-			goto out;
+-	} while (!atomic_try_cmpxchg(&v->corrupted_errs, &ce, ce + 1));
++	ce = verity_reserve_corruption_report(v);
++	if (!ce)
++		goto out;
+ 
+ 	switch (type) {
+ 	case DM_VERITY_BLOCK_TYPE_DATA:
+@@ -315,7 +312,7 @@ static int verity_handle_err(struct dm_verity *v, enum verity_block_type type,
+ 	DMERR_LIMIT("%s: %s block %llu is corrupted", v->data_dev->name,
+ 		    type_str, block);
+ 
+-	if (ce + 1 == DM_VERITY_MAX_CORRUPTED_ERRS) {
++	if (ce == DM_VERITY_MAX_CORRUPTED_ERRS) {
+ 		DMERR("%s: reached maximum errors", v->data_dev->name);
+ 		dm_audit_log_target(DM_MSG_PREFIX, "max-corrupted-errors", v->ti, 0);
+ 	}
+diff --git a/drivers/md/dm-verity.h b/drivers/md/dm-verity.h
+index e4aba3395a..546b9cbb0d 100644
+--- a/drivers/md/dm-verity.h
++++ b/drivers/md/dm-verity.h
+@@ -18,6 +18,7 @@
+ #include <crypto/hash.h>
+ 
+ #define DM_VERITY_MAX_LEVELS		63
++#define DM_VERITY_MAX_CORRUPTED_ERRS	100
+ 
+ enum verity_mode {
+ 	DM_VERITY_MODE_EIO,
+@@ -77,6 +78,19 @@ struct dm_verity {
+ 	mempool_t recheck_pool;
+ };
+ 
++/* Return the count for a report, or zero when the limit is reached. */
++static inline int verity_reserve_corruption_report(struct dm_verity *v)
++{
++	int count = atomic_read(&v->corrupted_errs);
++
++	do {
++		if (count >= DM_VERITY_MAX_CORRUPTED_ERRS)
++			return 0;
++	} while (!atomic_try_cmpxchg(&v->corrupted_errs, &count, count + 1));
++
++	return count + 1;
++}
++
+ #define DM_VERITY_MAX_PENDING_DATA_BLOCKS	HASH_MAX_MB_MSGS
+ 
+ struct pending_block {
+diff --git a/drivers/md/dm.c b/drivers/md/dm.c
+index 724d51058f..72ef4ad33c 100644
+--- a/drivers/md/dm.c
++++ b/drivers/md/dm.c
+@@ -1587,10 +1587,10 @@ static void __send_empty_flush(struct clone_info *ci)
+ 		list_for_each_entry(dd, devices, list) {
+ 			struct bio *clone;
+ 
+-			if (last_rq == bdev_get_queue(dd->dm_dev->bdev))
++			if (last_rq == bdev_get_queue(dd->bdev))
+ 				continue;
+ 
+-			last_rq = bdev_get_queue(dd->dm_dev->bdev);
++			last_rq = bdev_get_queue(dd->bdev);
+ 			/*
+ 			 * Note that the structure dm_target_io is not
+ 			 * associated with any target (because the device may be
+@@ -1877,9 +1877,8 @@ static void dm_submit_bio(struct bio *bio)
+ 		bio->bi_opf |= REQ_RELIABLE;
+ 	}
+ 
+-	/* If suspended, or map not yet available, queue this IO for later */
+-	if (unlikely(test_bit(DMF_BLOCK_IO_FOR_SUSPEND, &md->flags)) ||
+-	    unlikely(!map)) {
++	/* If suspended, queue this IO for later */
++	if (unlikely(test_bit(DMF_BLOCK_IO_FOR_SUSPEND, &md->flags))) {
+ 		if (bio->bi_opf & REQ_NOWAIT)
+ 			bio_wouldblock_error(bio);
+ 		else if (bio->bi_opf & REQ_RAHEAD)
+diff --git a/drivers/mmc/core/core.h b/drivers/mmc/core/core.h
+index 67b4750abc..96b28617b8 100644
+--- a/drivers/mmc/core/core.h
++++ b/drivers/mmc/core/core.h
+@@ -23,6 +23,19 @@ struct mmc_request;
+ 
+ #define MMC_CMD_RETRIES        3
+ 
++/* Extract a nonempty field of at most 32 bits from a 128-bit response. */
++static inline u32 mmc_response_bits(const u32 *resp, unsigned int start,
++				    unsigned int size)
++{
++	unsigned int word = 3 - start / 32;
++	unsigned int shift = start % 32;
++	u32 result = resp[word] >> shift;
++
++	if (size + shift > 32)
++		result |= resp[word - 1] << (32 - shift);
++	return result & (U32_MAX >> (32 - size));
++}
++
+ struct mmc_bus_ops {
+ 	void (*remove)(struct mmc_host *);
+ 	void (*detect)(struct mmc_host *);
+diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
+index 85ee023ae8..7d1446416d 100644
+--- a/drivers/mmc/core/mmc.c
++++ b/drivers/mmc/core/mmc.c
+@@ -52,20 +52,6 @@ static const unsigned int taac_mant[] = {
+ 	35,	40,	45,	50,	55,	60,	70,	80,
+ };
+ 
+-#define UNSTUFF_BITS(resp,start,size)					\
+-	({								\
+-		const int __size = size;				\
+-		const u32 __mask = (__size < 32 ? 1 << __size : 0) - 1;	\
+-		const int __off = 3 - ((start) / 32);			\
+-		const int __shft = (start) & 31;			\
+-		u32 __res;						\
+-									\
+-		__res = resp[__off] >> __shft;				\
+-		if (__size + __shft > 32)				\
+-			__res |= resp[__off-1] << ((32 - __shft) % 32);	\
+-		__res & __mask;						\
+-	})
+-
+ /*
+  * Given the decoded CSD structure, decode the raw CID to our CID structure.
+  */
+@@ -86,36 +72,36 @@ static int mmc_decode_cid(struct mmc_card *card)
+ 	switch (card->csd.mmca_vsn) {
+ 	case 0: /* MMC v1.0 - v1.2 */
+ 	case 1: /* MMC v1.4 */
+-		card->cid.manfid	= UNSTUFF_BITS(resp, 104, 24);
+-		card->cid.prod_name[0]	= UNSTUFF_BITS(resp, 96, 8);
+-		card->cid.prod_name[1]	= UNSTUFF_BITS(resp, 88, 8);
+-		card->cid.prod_name[2]	= UNSTUFF_BITS(resp, 80, 8);
+-		card->cid.prod_name[3]	= UNSTUFF_BITS(resp, 72, 8);
+-		card->cid.prod_name[4]	= UNSTUFF_BITS(resp, 64, 8);
+-		card->cid.prod_name[5]	= UNSTUFF_BITS(resp, 56, 8);
+-		card->cid.prod_name[6]	= UNSTUFF_BITS(resp, 48, 8);
+-		card->cid.hwrev		= UNSTUFF_BITS(resp, 44, 4);
+-		card->cid.fwrev		= UNSTUFF_BITS(resp, 40, 4);
+-		card->cid.serial	= UNSTUFF_BITS(resp, 16, 24);
+-		card->cid.month		= UNSTUFF_BITS(resp, 12, 4);
+-		card->cid.year		= UNSTUFF_BITS(resp, 8, 4) + 1997;
++		card->cid.manfid	= mmc_response_bits(resp, 104, 24);
++		card->cid.prod_name[0]	= mmc_response_bits(resp, 96, 8);
++		card->cid.prod_name[1]	= mmc_response_bits(resp, 88, 8);
++		card->cid.prod_name[2]	= mmc_response_bits(resp, 80, 8);
++		card->cid.prod_name[3]	= mmc_response_bits(resp, 72, 8);
++		card->cid.prod_name[4]	= mmc_response_bits(resp, 64, 8);
++		card->cid.prod_name[5]	= mmc_response_bits(resp, 56, 8);
++		card->cid.prod_name[6]	= mmc_response_bits(resp, 48, 8);
++		card->cid.hwrev		= mmc_response_bits(resp, 44, 4);
++		card->cid.fwrev		= mmc_response_bits(resp, 40, 4);
++		card->cid.serial	= mmc_response_bits(resp, 16, 24);
++		card->cid.month		= mmc_response_bits(resp, 12, 4);
++		card->cid.year		= mmc_response_bits(resp, 8, 4) + 1997;
+ 		break;
+ 
+ 	case 2: /* MMC v2.0 - v2.2 */
+ 	case 3: /* MMC v3.1 - v3.3 */
+ 	case 4: /* MMC v4 */
+-		card->cid.manfid	= UNSTUFF_BITS(resp, 120, 8);
+-		card->cid.oemid		= UNSTUFF_BITS(resp, 104, 16);
+-		card->cid.prod_name[0]	= UNSTUFF_BITS(resp, 96, 8);
+-		card->cid.prod_name[1]	= UNSTUFF_BITS(resp, 88, 8);
+-		card->cid.prod_name[2]	= UNSTUFF_BITS(resp, 80, 8);
+-		card->cid.prod_name[3]	= UNSTUFF_BITS(resp, 72, 8);
+-		card->cid.prod_name[4]	= UNSTUFF_BITS(resp, 64, 8);
+-		card->cid.prod_name[5]	= UNSTUFF_BITS(resp, 56, 8);
+-		card->cid.prv		= UNSTUFF_BITS(resp, 48, 8);
+-		card->cid.serial	= UNSTUFF_BITS(resp, 16, 32);
+-		card->cid.month		= UNSTUFF_BITS(resp, 12, 4);
+-		card->cid.year		= UNSTUFF_BITS(resp, 8, 4) + 1997;
++		card->cid.manfid	= mmc_response_bits(resp, 120, 8);
++		card->cid.oemid		= mmc_response_bits(resp, 104, 16);
++		card->cid.prod_name[0]	= mmc_response_bits(resp, 96, 8);
++		card->cid.prod_name[1]	= mmc_response_bits(resp, 88, 8);
++		card->cid.prod_name[2]	= mmc_response_bits(resp, 80, 8);
++		card->cid.prod_name[3]	= mmc_response_bits(resp, 72, 8);
++		card->cid.prod_name[4]	= mmc_response_bits(resp, 64, 8);
++		card->cid.prod_name[5]	= mmc_response_bits(resp, 56, 8);
++		card->cid.prv		= mmc_response_bits(resp, 48, 8);
++		card->cid.serial	= mmc_response_bits(resp, 16, 32);
++		card->cid.month		= mmc_response_bits(resp, 12, 4);
++		card->cid.year		= mmc_response_bits(resp, 8, 4) + 1997;
+ 		break;
+ 
+ 	default:
+@@ -151,40 +137,40 @@ static int mmc_decode_csd(struct mmc_card *card)
+ 	 * v1.2 has extra information in bits 15, 11 and 10.
+ 	 * We also support eMMC v4.4 & v4.41.
+ 	 */
+-	csd->structure = UNSTUFF_BITS(resp, 126, 2);
++	csd->structure = mmc_response_bits(resp, 126, 2);
+ 	if (csd->structure == 0) {
+ 		pr_err("%s: unrecognised CSD structure version %d\n",
+ 			mmc_hostname(card->host), csd->structure);
+ 		return -EINVAL;
+ 	}
+ 
+-	csd->mmca_vsn	 = UNSTUFF_BITS(resp, 122, 4);
+-	m = UNSTUFF_BITS(resp, 115, 4);
+-	e = UNSTUFF_BITS(resp, 112, 3);
++	csd->mmca_vsn	 = mmc_response_bits(resp, 122, 4);
++	m = mmc_response_bits(resp, 115, 4);
++	e = mmc_response_bits(resp, 112, 3);
+ 	csd->taac_ns	 = (taac_exp[e] * taac_mant[m] + 9) / 10;
+-	csd->taac_clks	 = UNSTUFF_BITS(resp, 104, 8) * 100;
++	csd->taac_clks	 = mmc_response_bits(resp, 104, 8) * 100;
+ 
+-	m = UNSTUFF_BITS(resp, 99, 4);
+-	e = UNSTUFF_BITS(resp, 96, 3);
++	m = mmc_response_bits(resp, 99, 4);
++	e = mmc_response_bits(resp, 96, 3);
+ 	csd->max_dtr	  = tran_exp[e] * tran_mant[m];
+-	csd->cmdclass	  = UNSTUFF_BITS(resp, 84, 12);
++	csd->cmdclass	  = mmc_response_bits(resp, 84, 12);
+ 
+-	e = UNSTUFF_BITS(resp, 47, 3);
+-	m = UNSTUFF_BITS(resp, 62, 12);
++	e = mmc_response_bits(resp, 47, 3);
++	m = mmc_response_bits(resp, 62, 12);
+ 	csd->capacity	  = (1 + m) << (e + 2);
+ 
+-	csd->read_blkbits = UNSTUFF_BITS(resp, 80, 4);
+-	csd->read_partial = UNSTUFF_BITS(resp, 79, 1);
+-	csd->write_misalign = UNSTUFF_BITS(resp, 78, 1);
+-	csd->read_misalign = UNSTUFF_BITS(resp, 77, 1);
+-	csd->dsr_imp = UNSTUFF_BITS(resp, 76, 1);
+-	csd->r2w_factor = UNSTUFF_BITS(resp, 26, 3);
+-	csd->write_blkbits = UNSTUFF_BITS(resp, 22, 4);
+-	csd->write_partial = UNSTUFF_BITS(resp, 21, 1);
++	csd->read_blkbits = mmc_response_bits(resp, 80, 4);
++	csd->read_partial = mmc_response_bits(resp, 79, 1);
++	csd->write_misalign = mmc_response_bits(resp, 78, 1);
++	csd->read_misalign = mmc_response_bits(resp, 77, 1);
++	csd->dsr_imp = mmc_response_bits(resp, 76, 1);
++	csd->r2w_factor = mmc_response_bits(resp, 26, 3);
++	csd->write_blkbits = mmc_response_bits(resp, 22, 4);
++	csd->write_partial = mmc_response_bits(resp, 21, 1);
+ 
+ 	if (csd->write_blkbits >= 9) {
+-		a = UNSTUFF_BITS(resp, 42, 5);
+-		b = UNSTUFF_BITS(resp, 37, 5);
++		a = mmc_response_bits(resp, 42, 5);
++		b = mmc_response_bits(resp, 37, 5);
+ 		csd->erase_size = (a + 1) * (b + 1);
+ 		csd->erase_size <<= csd->write_blkbits - 9;
+ 	}
+diff --git a/drivers/mmc/core/sd.c b/drivers/mmc/core/sd.c
+index 64ce6943dd..f3b3b543e8 100644
+--- a/drivers/mmc/core/sd.c
++++ b/drivers/mmc/core/sd.c
+@@ -57,20 +57,6 @@ static const unsigned int sd_au_size[] = {
+ 	SZ_16M / 512,	(SZ_16M + SZ_8M) / 512,	SZ_32M / 512,	SZ_64M / 512,
+ };
+ 
+-#define UNSTUFF_BITS(resp,start,size)					\
+-	({								\
+-		const int __size = size;				\
+-		const u32 __mask = (__size < 32 ? 1 << __size : 0) - 1;	\
+-		const int __off = 3 - ((start) / 32);			\
+-		const int __shft = (start) & 31;			\
+-		u32 __res;						\
+-									\
+-		__res = resp[__off] >> __shft;				\
+-		if (__size + __shft > 32)				\
+-			__res |= resp[__off-1] << ((32 - __shft) % 32);	\
+-		__res & __mask;						\
+-	})
+-
+ #define SD_POWEROFF_NOTIFY_TIMEOUT_MS 1000
+ #define SD_WRITE_EXTR_SINGLE_TIMEOUT_MS 1000
+ 
+@@ -96,18 +82,18 @@ void mmc_decode_cid(struct mmc_card *card)
+ 	 * SD doesn't currently have a version field so we will
+ 	 * have to assume we can parse this.
+ 	 */
+-	card->cid.manfid		= UNSTUFF_BITS(resp, 120, 8);
+-	card->cid.oemid			= UNSTUFF_BITS(resp, 104, 16);
+-	card->cid.prod_name[0]		= UNSTUFF_BITS(resp, 96, 8);
+-	card->cid.prod_name[1]		= UNSTUFF_BITS(resp, 88, 8);
+-	card->cid.prod_name[2]		= UNSTUFF_BITS(resp, 80, 8);
+-	card->cid.prod_name[3]		= UNSTUFF_BITS(resp, 72, 8);
+-	card->cid.prod_name[4]		= UNSTUFF_BITS(resp, 64, 8);
+-	card->cid.hwrev			= UNSTUFF_BITS(resp, 60, 4);
+-	card->cid.fwrev			= UNSTUFF_BITS(resp, 56, 4);
+-	card->cid.serial		= UNSTUFF_BITS(resp, 24, 32);
+-	card->cid.year			= UNSTUFF_BITS(resp, 12, 8);
+-	card->cid.month			= UNSTUFF_BITS(resp, 8, 4);
++	card->cid.manfid		= mmc_response_bits(resp, 120, 8);
++	card->cid.oemid			= mmc_response_bits(resp, 104, 16);
++	card->cid.prod_name[0]		= mmc_response_bits(resp, 96, 8);
++	card->cid.prod_name[1]		= mmc_response_bits(resp, 88, 8);
++	card->cid.prod_name[2]		= mmc_response_bits(resp, 80, 8);
++	card->cid.prod_name[3]		= mmc_response_bits(resp, 72, 8);
++	card->cid.prod_name[4]		= mmc_response_bits(resp, 64, 8);
++	card->cid.hwrev			= mmc_response_bits(resp, 60, 4);
++	card->cid.fwrev			= mmc_response_bits(resp, 56, 4);
++	card->cid.serial		= mmc_response_bits(resp, 24, 32);
++	card->cid.year			= mmc_response_bits(resp, 12, 8);
++	card->cid.month			= mmc_response_bits(resp, 8, 4);
+ 
+ 	card->cid.year += 2000; /* SD cards year offset */
+ }
+@@ -121,41 +107,41 @@ static int mmc_decode_csd(struct mmc_card *card)
+ 	unsigned int e, m, csd_struct;
+ 	u32 *resp = card->raw_csd;
+ 
+-	csd_struct = UNSTUFF_BITS(resp, 126, 2);
++	csd_struct = mmc_response_bits(resp, 126, 2);
+ 
+ 	switch (csd_struct) {
+ 	case 0:
+-		m = UNSTUFF_BITS(resp, 115, 4);
+-		e = UNSTUFF_BITS(resp, 112, 3);
++		m = mmc_response_bits(resp, 115, 4);
++		e = mmc_response_bits(resp, 112, 3);
+ 		csd->taac_ns	 = (taac_exp[e] * taac_mant[m] + 9) / 10;
+-		csd->taac_clks	 = UNSTUFF_BITS(resp, 104, 8) * 100;
++		csd->taac_clks	 = mmc_response_bits(resp, 104, 8) * 100;
+ 
+-		m = UNSTUFF_BITS(resp, 99, 4);
+-		e = UNSTUFF_BITS(resp, 96, 3);
++		m = mmc_response_bits(resp, 99, 4);
++		e = mmc_response_bits(resp, 96, 3);
+ 		csd->max_dtr	  = tran_exp[e] * tran_mant[m];
+-		csd->cmdclass	  = UNSTUFF_BITS(resp, 84, 12);
++		csd->cmdclass	  = mmc_response_bits(resp, 84, 12);
+ 
+-		e = UNSTUFF_BITS(resp, 47, 3);
+-		m = UNSTUFF_BITS(resp, 62, 12);
++		e = mmc_response_bits(resp, 47, 3);
++		m = mmc_response_bits(resp, 62, 12);
+ 		csd->capacity	  = (1 + m) << (e + 2);
+ 
+-		csd->read_blkbits = UNSTUFF_BITS(resp, 80, 4);
+-		csd->read_partial = UNSTUFF_BITS(resp, 79, 1);
+-		csd->write_misalign = UNSTUFF_BITS(resp, 78, 1);
+-		csd->read_misalign = UNSTUFF_BITS(resp, 77, 1);
+-		csd->dsr_imp = UNSTUFF_BITS(resp, 76, 1);
+-		csd->r2w_factor = UNSTUFF_BITS(resp, 26, 3);
+-		csd->write_blkbits = UNSTUFF_BITS(resp, 22, 4);
+-		csd->write_partial = UNSTUFF_BITS(resp, 21, 1);
++		csd->read_blkbits = mmc_response_bits(resp, 80, 4);
++		csd->read_partial = mmc_response_bits(resp, 79, 1);
++		csd->write_misalign = mmc_response_bits(resp, 78, 1);
++		csd->read_misalign = mmc_response_bits(resp, 77, 1);
++		csd->dsr_imp = mmc_response_bits(resp, 76, 1);
++		csd->r2w_factor = mmc_response_bits(resp, 26, 3);
++		csd->write_blkbits = mmc_response_bits(resp, 22, 4);
++		csd->write_partial = mmc_response_bits(resp, 21, 1);
+ 
+-		if (UNSTUFF_BITS(resp, 46, 1)) {
++		if (mmc_response_bits(resp, 46, 1)) {
+ 			csd->erase_size = 1;
+ 		} else if (csd->write_blkbits >= 9) {
+-			csd->erase_size = UNSTUFF_BITS(resp, 39, 7) + 1;
++			csd->erase_size = mmc_response_bits(resp, 39, 7) + 1;
+ 			csd->erase_size <<= csd->write_blkbits - 9;
+ 		}
+ 
+-		if (UNSTUFF_BITS(resp, 13, 1))
++		if (mmc_response_bits(resp, 13, 1))
+ 			mmc_card_set_readonly(card);
+ 		break;
+ 	case 1:
+@@ -170,17 +156,17 @@ static int mmc_decode_csd(struct mmc_card *card)
+ 		csd->taac_ns	 = 0; /* Unused */
+ 		csd->taac_clks	 = 0; /* Unused */
+ 
+-		m = UNSTUFF_BITS(resp, 99, 4);
+-		e = UNSTUFF_BITS(resp, 96, 3);
++		m = mmc_response_bits(resp, 99, 4);
++		e = mmc_response_bits(resp, 96, 3);
+ 		csd->max_dtr	  = tran_exp[e] * tran_mant[m];
+-		csd->cmdclass	  = UNSTUFF_BITS(resp, 84, 12);
+-		csd->c_size	  = UNSTUFF_BITS(resp, 48, 22);
++		csd->cmdclass	  = mmc_response_bits(resp, 84, 12);
++		csd->c_size	  = mmc_response_bits(resp, 48, 22);
+ 
+ 		/* SDXC cards have a minimum C_SIZE of 0x00FFFF */
+ 		if (csd->c_size >= 0xFFFF)
+ 			mmc_card_set_ext_capacity(card);
+ 
+-		m = UNSTUFF_BITS(resp, 48, 22);
++		m = mmc_response_bits(resp, 48, 22);
+ 		csd->capacity     = (1 + m) << 10;
+ 
+ 		csd->read_blkbits = 9;
+@@ -192,7 +178,7 @@ static int mmc_decode_csd(struct mmc_card *card)
+ 		csd->write_partial = 0;
+ 		csd->erase_size = 1;
+ 
+-		if (UNSTUFF_BITS(resp, 13, 1))
++		if (mmc_response_bits(resp, 13, 1))
+ 			mmc_card_set_readonly(card);
+ 		break;
+ 	default:
+@@ -218,33 +204,33 @@ static int mmc_decode_scr(struct mmc_card *card)
+ 	resp[3] = card->raw_scr[1];
+ 	resp[2] = card->raw_scr[0];
+ 
+-	scr_struct = UNSTUFF_BITS(resp, 60, 4);
++	scr_struct = mmc_response_bits(resp, 60, 4);
+ 	if (scr_struct != 0) {
+ 		pr_err("%s: unrecognised SCR structure version %d\n",
+ 			mmc_hostname(card->host), scr_struct);
+ 		return -EINVAL;
+ 	}
+ 
+-	scr->sda_vsn = UNSTUFF_BITS(resp, 56, 4);
+-	scr->bus_widths = UNSTUFF_BITS(resp, 48, 4);
++	scr->sda_vsn = mmc_response_bits(resp, 56, 4);
++	scr->bus_widths = mmc_response_bits(resp, 48, 4);
+ 	if (scr->sda_vsn == SCR_SPEC_VER_2)
+ 		/* Check if Physical Layer Spec v3.0 is supported */
+-		scr->sda_spec3 = UNSTUFF_BITS(resp, 47, 1);
++		scr->sda_spec3 = mmc_response_bits(resp, 47, 1);
+ 
+ 	if (scr->sda_spec3) {
+-		scr->sda_spec4 = UNSTUFF_BITS(resp, 42, 1);
+-		scr->sda_specx = UNSTUFF_BITS(resp, 38, 4);
++		scr->sda_spec4 = mmc_response_bits(resp, 42, 1);
++		scr->sda_specx = mmc_response_bits(resp, 38, 4);
+ 	}
+ 
+-	if (UNSTUFF_BITS(resp, 55, 1))
++	if (mmc_response_bits(resp, 55, 1))
+ 		card->erased_byte = 0xFF;
+ 	else
+ 		card->erased_byte = 0x0;
+ 
+ 	if (scr->sda_spec4)
+-		scr->cmds = UNSTUFF_BITS(resp, 32, 4);
++		scr->cmds = mmc_response_bits(resp, 32, 4);
+ 	else if (scr->sda_spec3)
+-		scr->cmds = UNSTUFF_BITS(resp, 32, 2);
++		scr->cmds = mmc_response_bits(resp, 32, 2);
+ 
+ 	/* SD Spec says: any SD Card shall set at least bits 0 and 2 */
+ 	if (!(scr->bus_widths & SD_SCR_BUS_WIDTH_1) ||
+@@ -293,14 +279,14 @@ static int mmc_read_ssr(struct mmc_card *card)
+ 	 * UNSTUFF_BITS only works with four u32s so we have to offset the
+ 	 * bitfield positions accordingly.
+ 	 */
+-	au = UNSTUFF_BITS(card->raw_ssr, 428 - 384, 4);
++	au = mmc_response_bits(card->raw_ssr, 428 - 384, 4);
+ 	if (au) {
+ 		if (au <= 9 || card->scr.sda_spec3) {
+ 			card->ssr.au = sd_au_size[au];
+-			es = UNSTUFF_BITS(card->raw_ssr, 408 - 384, 16);
+-			et = UNSTUFF_BITS(card->raw_ssr, 402 - 384, 6);
++			es = mmc_response_bits(card->raw_ssr, 408 - 384, 16);
++			et = mmc_response_bits(card->raw_ssr, 402 - 384, 6);
+ 			if (es && et) {
+-				eo = UNSTUFF_BITS(card->raw_ssr, 400 - 384, 2);
++				eo = mmc_response_bits(card->raw_ssr, 400 - 384, 2);
+ 				card->ssr.erase_timeout = (et * 1000) / es;
+ 				card->ssr.erase_offset = eo * 1000;
+ 			}
+@@ -314,7 +300,7 @@ static int mmc_read_ssr(struct mmc_card *card)
+ 	 * starting SD5.1 discard is supported if DISCARD_SUPPORT (b313) is set
+ 	 */
+ 	resp[3] = card->raw_ssr[6];
+-	discard_support = UNSTUFF_BITS(resp, 313 - 288, 1);
++	discard_support = mmc_response_bits(resp, 313 - 288, 1);
+ 	card->erase_arg = (card->scr.sda_specx && discard_support) ?
+ 			    SD_DISCARD_ARG : SD_ERASE_ARG;
+ 
+diff --git a/drivers/mmc/host/sdhci.c b/drivers/mmc/host/sdhci.c
+index 3d70c23918..ea8ecca388 100644
+--- a/drivers/mmc/host/sdhci.c
++++ b/drivers/mmc/host/sdhci.c
+@@ -4083,7 +4083,7 @@ static int sdhci_set_dma_mask(struct sdhci_host *host)
+ 
+ 	/* Try 64-bit mask if hardware is capable  of it */
+ 	if (host->flags & SDHCI_USE_64_BIT_DMA) {
+-		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
++		ret = dma_set_mask_and_coherent(dev, U64_MAX);
+ 		if (ret) {
+ 			pr_warn("%s: Failed to set 64-bit DMA mask.\n",
+ 				mmc_hostname(mmc));
+@@ -4401,7 +4401,7 @@ int sdhci_setup_host(struct sdhci_host *host)
+ 	 * mask here in that case.
+ 	 */
+ 	if (!(host->flags & (SDHCI_USE_SDMA | SDHCI_USE_ADMA))) {
+-		host->dma_mask = DMA_BIT_MASK(64);
++		host->dma_mask = U64_MAX;
+ 		mmc_dev(mmc)->dma_mask = &host->dma_mask;
+ 	}
+ 
+diff --git a/fs/erofs/zdata.c b/fs/erofs/zdata.c
+index 9d848ce407..45610f7ef9 100644
+--- a/fs/erofs/zdata.c
++++ b/fs/erofs/zdata.c
+@@ -161,8 +161,10 @@ static void z_erofs_onlinepage_end(struct page *page, int err, bool dirty)
+ 	ClearPagePrivate(page);
+ 	if (v & BIT(Z_EROFS_ONLINEPAGE_DIRTY))
+ 		flush_dcache_page(page);
+-	if (!(v & BIT(Z_EROFS_ONLINEPAGE_EIO)))
++	if (!(v & BIT(Z_EROFS_ONLINEPAGE_EIO))) {
++		SetPageMappedToDisk(page);
+ 		SetPageUptodate(page);
++	}
+ 	unlock_page(page);
+ }
+ 
+diff --git a/fs/f2fs/data.c b/fs/f2fs/data.c
+index d6cf7f3488..675f9a7016 100644
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -2202,7 +2202,7 @@ static int f2fs_read_single_page(struct inode *inode, struct folio *folio,
+ 					struct readahead_control *rac)
+ {
+ 	struct bio *bio = *bio_ret;
+-	const unsigned blocksize = blks_to_bytes(inode, 1);
++	const unsigned int blocksize = F2FS_BLKSIZE;
+ 	struct map_blocks_container *map_container;
+ 	struct f2fs_map_blocks *map;
+ 	sector_t block_in_file;
+@@ -2560,7 +2560,6 @@ static int f2fs_mpage_readpages(struct inode *inode,
+ #ifdef CONFIG_F2FS_FS_COMPRESSION
+ 		index = folio_index(folio);
+ 
+-#ifdef CONFIG_F2FS_FS_COMPRESSION
+ 		if (!f2fs_has_compressed_data(inode))
+ 			goto read_single_page;
+ 
+@@ -4501,7 +4500,6 @@ int f2fs_init_truncate_wq(struct f2fs_sb_info *sbi)
+ 	return 0;
+ }
+ 
+-void f2fs_destroy_post_read_wq(struct f2fs_sb_info *sbi)
+ void f2fs_destroy_wq(struct f2fs_sb_info *sbi)
+ {
+ 	if (sbi->wq)
+diff --git a/fs/f2fs/f2fs.h b/fs/f2fs/f2fs.h
+index 869567f5d6..848b9c51a6 100644
+--- a/fs/f2fs/f2fs.h
++++ b/fs/f2fs/f2fs.h
+@@ -890,6 +890,7 @@ enum {
+ 	FI_ALIGNED_WRITE,	/* enable aligned write */
+ 	FI_COW_FILE,		/* indicate COW file */
+ 	FI_ATOMIC_COMMITTED,	/* indicate atomic commit completed except disk sync */
++	FI_ATOMIC_DIRTIED, /* the atomic write has dirtied the inode */
+ 	FI_ATOMIC_REPLACE,	/* indicate atomic replace */
+ 	FI_OPENED_FILE,		/* indicate file has been opened */
+ 	FI_FUA_WRITE,		/* indicate files for FUA */
+@@ -2056,7 +2057,6 @@ struct f2fs_sb_info {
+ 	/* Precomputed FS UUID checksum for seeding other checksums */
+ 	__u32 s_chksum_seed;
+ 
+-	struct workqueue_struct *post_read_wq;	/* post read workqueue */
+ 	struct workqueue_struct *truncate_wq;	/* truncate workqueue */
+ 	struct workqueue_struct *wq;		/* bio completion workqueue */
+ 
+@@ -2130,7 +2130,6 @@ struct f2fs_sb_info {
+ 	spinlock_t iostat_lat_lock;
+ 	struct iostat_lat_info *iostat_io_lat;
+ #endif
+-
+ 	unsigned int sec_hqm_preserve;
+ 	struct f2fs_sec_stat_info sec_stat;
+ 	struct f2fs_sec_fsck_info sec_fsck_stat;
+@@ -2165,6 +2164,7 @@ struct f2fs_sb_info {
+ 	long long logistic_scale[STREAMID_PARAMS];
+ 	int mp_uid;
+ 	int streamid_enable;
++#endif
+ #ifdef CONFIG_DEBUG_LOCK_ALLOC
+ 	struct lock_class_key cp_global_sem_key;
+ #endif
+@@ -2878,9 +2878,10 @@ static inline void dec_valid_block_count(struct f2fs_sb_info *sbi,
+ 	} else {
+ 		sbi->total_valid_block_count -= count;
+ 	}
+-	if (sbi->reserved_blocks &&
+-		sbi->current_reserved_blocks < sbi->reserved_blocks)
+-		sbi->current_reserved_blocks = min(sbi->reserved_blocks,
++	total_reserved_blocks = sbi->reserved_blocks + sbi->sec_reserved_blocks;
++	if (total_reserved_blocks &&
++		sbi->current_reserved_blocks < total_reserved_blocks)
++		sbi->current_reserved_blocks = min(total_reserved_blocks,
+ 					sbi->current_reserved_blocks + count);
+ 	spin_unlock(&sbi->stat_lock);
+ 	if (unlikely(inode->i_blocks < sectors)) {
+@@ -4448,6 +4449,8 @@ int f2fs_init_post_read_processing(void);
+ void f2fs_destroy_post_read_processing(void);
+ int f2fs_init_wq(struct f2fs_sb_info *sbi);
+ void f2fs_destroy_wq(struct f2fs_sb_info *sbi);
++int f2fs_init_truncate_wq(struct f2fs_sb_info *sbi);
++void f2fs_destroy_truncate_wq(struct f2fs_sb_info *sbi);
+ extern const struct iomap_ops f2fs_iomap_ops;
+ 
+ /*
+diff --git a/fs/f2fs/gc.c b/fs/f2fs/gc.c
+index e7942ecbd6..f761c59631 100644
+--- a/fs/f2fs/gc.c
++++ b/fs/f2fs/gc.c
+@@ -1920,12 +1920,12 @@ static int do_garbage_collect(struct f2fs_sb_info *sbi,
+ 		 */
+ 		if (type == SUM_TYPE_NODE) {
+ 			submitted += gc_node_segment(sbi, sum->entries, segno,
+-								gc_type);
++								gc_type, &plug);
+ 			sbi->sec_stat.gc_node_seg_count[gc_type]++;
+ 		} else {
+ 			submitted += gc_data_segment(sbi, sum->entries, gc_list,
+ 							segno, gc_type,
+-							force_migrate);
++							force_migrate, &plug);
+ 			sbi->sec_stat.gc_data_seg_count[gc_type]++;
+ 		}
+ 
+@@ -2119,6 +2119,8 @@ int f2fs_gc(struct f2fs_sb_info *sbi, struct f2fs_gc_control *gc_control)
+ 				reserved_segments(sbi),
+ 				prefree_segments(sbi));
+ 
++	sbi->sec_stat.gc_count[gc_type]++;
++	f2fs_update_gc_total_time(sbi, gc_start_time, gc_end_time, gc_type);
+ 	f2fs_up_write_trace(&sbi->gc_lock, &gc_control->lc);
+ 
+ 	put_gc_inode(&gc_list);
+@@ -2239,7 +2241,6 @@ static int free_segment_range(struct f2fs_sb_info *sbi,
+ 	struct cp_control cpc = { CP_RESIZE, 0, 0, 0 };
+ 	unsigned int freed_secs = 0;
+ 	int gc_mode, gc_type;
+-	unsigned int freed_secs = 0;
+ 	int err = 0;
+ 	int type;
+ 	unsigned long long gc_start_time = 0, gc_end_time = 0;
+@@ -2425,27 +2426,19 @@ static int __f2fs_resize_fs(struct file *filp, __u64 block_count)
+ 		return -EINVAL;
+ 	}
+ 
++	err = mnt_want_write_file(filp);
++	if (err)
++		return err;
++
+ 	shrunk_blocks = old_block_count - block_count;
+ 	secs = div_u64(shrunk_blocks, BLKS_PER_SEC(sbi));
+ 
+-	set_sbi_flag(sbi, SBI_IS_RESIZEFS);
+-
+ 	/* stop other GC */
+ 	if (!f2fs_down_write_trylock_trace(&sbi->gc_lock, &glc)) {
+ 		err = -EAGAIN;
+ 		goto out_drop_write;
+ 	}
+ 
+-	if (f2fs_readonly(sbi->sb)) {
+-		clear_sbi_flag(sbi, SBI_IS_RESIZEFS);
+-		err = thaw_super(sbi->sb, FREEZE_HOLDER_USERSPACE);
+-		if (err)
+-			return err;
+-		return -EROFS;
+-	}
+-
+-	f2fs_down_write(&sbi->gc_lock);
+-
+ 	/* stop CP to protect MAIN_SEC in free_segment_range */
+ 	f2fs_lock_op(sbi, &lc);
+ 
+@@ -2468,6 +2461,16 @@ static int __f2fs_resize_fs(struct file *filp, __u64 block_count)
+ 	mnt_drop_write_file(filp);
+ 	if (err)
+ 		return err;
++
++	err = freeze_super(sbi->sb, FREEZE_HOLDER_USERSPACE);
++	if (err)
++		return err;
++
++	if (f2fs_readonly(sbi->sb)) {
++		err = thaw_super(sbi->sb, FREEZE_HOLDER_USERSPACE);
++		if (err)
++			return err;
++		return -EROFS;
+ 	}
+ 
+ 	f2fs_down_write_trace(&sbi->gc_lock, &glc);
+@@ -2476,16 +2479,15 @@ static int __f2fs_resize_fs(struct file *filp, __u64 block_count)
+ 	spin_lock(&sbi->stat_lock);
+ 	if (shrunk_blocks + valid_user_blocks(sbi) +
+ 		sbi->current_reserved_blocks + sbi->unusable_block_count +
+-		F2FS_OPTION(sbi).root_reserved_blocks > sbi->user_block_count) {
+-		clear_sbi_flag(sbi, SBI_IS_RESIZEFS);
++		F2FS_OPTION(sbi).root_reserved_blocks > sbi->user_block_count)
+ 		err = -ENOSPC;
+-	} else {
++	else
+ 		sbi->user_block_count -= shrunk_blocks;
+-	}
+ 	spin_unlock(&sbi->stat_lock);
+ 	if (err)
+ 		goto out_err;
+ 
++	set_sbi_flag(sbi, SBI_IS_RESIZEFS);
+ 	err = free_segment_range(sbi, secs, false);
+ 	if (err)
+ 		goto recover_user_blocks;
+@@ -2495,7 +2497,6 @@ static int __f2fs_resize_fs(struct file *filp, __u64 block_count)
+ 	err = f2fs_commit_super(sbi, false);
+ 	if (err) {
+ 		update_sb_metadata(sbi, secs);
+-		f2fs_err(sbi, "f2fs commit super failed %d", err);
+ 		goto recover_out;
+ 	}
+ 
+@@ -2512,7 +2513,6 @@ static int __f2fs_resize_fs(struct file *filp, __u64 block_count)
+ 		update_fs_metadata(sbi, secs);
+ 		update_sb_metadata(sbi, secs);
+ 		f2fs_commit_super(sbi, false);
+-		f2fs_err(sbi, "f2fs write checkpoint failed %d", err);
+ 	}
+ recover_out:
+ 	if (err) {
+@@ -2531,7 +2531,6 @@ static int __f2fs_resize_fs(struct file *filp, __u64 block_count)
+ 	f2fs_up_write_trace(&sbi->cp_global_sem, &clc);
+ 	f2fs_up_write_trace(&sbi->gc_lock, &glc);
+ 	thaw_super(sbi->sb, FREEZE_HOLDER_USERSPACE);
+-
+ 	sbi->sec_ddp_stat.ddp_stats[DDP_SHRINK_BLOCKS] = shrunk_blocks;
+ 	return err;
+ }
+diff --git a/fs/f2fs/node.c b/fs/f2fs/node.c
+index d008290a0f..6301c0b6fd 100644
+--- a/fs/f2fs/node.c
++++ b/fs/f2fs/node.c
+@@ -1591,7 +1591,6 @@ static struct page *__get_node_page(struct f2fs_sb_info *sbi, pgoff_t nid,
+ 			f2fs_print_lower_node(sbi, page);
+ 		f2fs_bug_on(sbi, 1);
+ 	}
+-	ClearPageUptodate(page);
+ 	clear_node_page_dirty(page);
+ out_put_err:
+ 	/* ENOENT comes from read_node_page which is not an error. */
+diff --git a/fs/f2fs/segment.c b/fs/f2fs/segment.c
+index 35f45d225e..dd638aa814 100644
+--- a/fs/f2fs/segment.c
++++ b/fs/f2fs/segment.c
+@@ -413,11 +413,13 @@ int f2fs_commit_atomic_write(struct inode *inode)
+ 		return err;
+ 
+ 	f2fs_down_write(&fi->i_gc_rwsem[WRITE]);
++	f2fs_down_write(&F2FS_I(fi->cow_inode)->i_gc_rwsem[WRITE]);
+ 	f2fs_lock_op(sbi, &lc);
+ 
+ 	err = __f2fs_commit_atomic_write(inode);
+ 
+ 	f2fs_unlock_op(sbi, &lc);
++	f2fs_up_write(&F2FS_I(fi->cow_inode)->i_gc_rwsem[WRITE]);
+ 	f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
+ 
+ 	return err;
+@@ -1654,6 +1656,9 @@ static void __issue_discard_cmd_orderly(struct f2fs_sb_info *sbi,
+ 		if (dc->state != D_PREP)
+ 			goto next;
+ 
++		if (*issued > 0 && unlikely(freezing(current)))
++			break;
++
+ 		if (dpolicy->io_aware && !is_idle(sbi, DISCARD_TIME) &&
+ 					!__should_flush_discard(sbi)) {
+ 			io_interrupted = true;
+@@ -2865,6 +2870,7 @@ static int get_new_segment(struct f2fs_sb_info *sbi,
+ 
+ 	if (pinning) {
+ 		max_secno = min(sbi->pinned_area_max_secno, MAIN_SECS(sbi));
++		max_secno = min(total_secs, max_secno);
+ 		hint = 0;
+ 	}
+ 
+@@ -2891,6 +2897,11 @@ static int get_new_segment(struct f2fs_sb_info *sbi,
+ 
+ 	if (secno >= max_secno) {
+ 		secno = find_first_zero_bit(free_i->free_secmap, max_secno);
++		if (secno >= max_secno && sec_alloc_pin) {
++			max_secno = min(sbi->pinned_area_max_secno, MAIN_SECS(sbi));
++			total_zones = max_secno / sbi->secs_per_zone;
++			secno = find_first_zero_bit(free_i->free_secmap, max_secno);
++		}
+ 		if (secno >= max_secno) {
+ 			ret = (pinning && has_unpinned_area(sbi)) ?
+ 					-EAGAIN : -ENOSPC;
+diff --git a/fs/f2fs/super.c b/fs/f2fs/super.c
+index f7b4960848..c9377c5d80 100644
+--- a/fs/f2fs/super.c
++++ b/fs/f2fs/super.c
+@@ -449,7 +449,7 @@ void f2fs_get_fsck_stat(struct f2fs_sb_info *sbi)
+ static inline void limit_reserve_root(struct f2fs_sb_info *sbi)
+ {
+ 	block_t block_limit = min((sbi->user_block_count >> 3),
+-			sbi->user_block_count - sbi->reserved_blocks);
++			sbi->user_block_count - sbi->reserved_blocks - sbi->sec_reserved_blocks);
+ 	block_t node_limit = sbi->total_node_count >> 3;
+ 
+ 	/* limit is 12.5% */
+@@ -1866,6 +1866,7 @@ static void f2fs_put_super(struct super_block *sb)
+ 	/* flush s_error_work before sbi destroy */
+ 	flush_work(&sbi->s_error_work);
+ 
++	f2fs_destroy_truncate_wq(sbi);
+ 	f2fs_destroy_wq(sbi);
+ 
+ 	kvfree(sbi->ckpt);
+@@ -2422,8 +2423,9 @@ static void default_options(struct f2fs_sb_info *sbi, bool remount)
+ 	set_opt(sbi, POSIX_ACL);
+ #endif
+ 
+-	f2fs_build_fault_attr(sbi, 0, 0);
++	f2fs_build_fault_attr(sbi, 0, 0, FAULT_ALL);
+ 
++	f2fs_set_lookup_mode(sbi, LOOKUP_PERF);
+ 	if (sbi->raw_super->mount_opts[0]) {
+ 		struct super_block *sb = sbi->sb;
+ 		int err;
+@@ -2437,9 +2439,6 @@ static void default_options(struct f2fs_sb_info *sbi, bool remount)
+ 			f2fs_warn(sbi, "failed to parse options in superblock\n");
+ 		kfree(mount_opts);
+ 	}
+-	f2fs_build_fault_attr(sbi, 0, 0, FAULT_ALL);
+-
+-	f2fs_set_lookup_mode(sbi, LOOKUP_PERF);
+ }
+ 
+ #ifdef CONFIG_QUOTA
+@@ -5023,7 +5022,7 @@ static int f2fs_fill_super(struct super_block *sb, void *data, int silent)
+ 	err = f2fs_init_truncate_wq(sbi);
+ 	if (err) {
+ 		f2fs_err(sbi, "Failed to initialize truncate workqueue");
+-		f2fs_destroy_post_read_wq(sbi);
++		f2fs_destroy_wq(sbi);
+ 		goto free_devices;
+ 	}
+ 
+@@ -5321,6 +5320,7 @@ static int f2fs_fill_super(struct super_block *sb, void *data, int silent)
+ 	f2fs_stop_ckpt_thread(sbi);
+ 	/* flush s_error_work before sbi destroy */
+ 	flush_work(&sbi->s_error_work);
++	f2fs_destroy_truncate_wq(sbi);
+ 	f2fs_destroy_wq(sbi);
+ free_devices:
+ 	destroy_device_list(sbi);
+diff --git a/fs/f2fs/sysfs.c b/fs/f2fs/sysfs.c
+index 805a36f91f..6fb480d376 100644
+--- a/fs/f2fs/sysfs.c
++++ b/fs/f2fs/sysfs.c
+@@ -491,6 +491,9 @@ static void __sec_bigdata_init_value(struct f2fs_sb_info *sbi,
+ 	} else if (!strcmp(attr_name, "sec_ddp_stat")) {
+ 		sbi->sec_ddp_stat.ddp_stats[DDP_MIGRATED_SEG_COUNT] = 0;
+ 		sbi->sec_ddp_stat.ddp_stats[DDP_MIGRATED_TTIME] = 0;
++	}
++}
++
+ static ssize_t __sbi_show_value(struct f2fs_attr *a,
+ 		struct f2fs_sb_info *sbi, char *buf,
+ 		unsigned char *value)
+@@ -1126,9 +1129,7 @@ static ssize_t __sbi_store(struct f2fs_attr *a,
+ 			new_total_reserved_blocks += sbi->sec_reserved_blocks;
+ 		}
+ 		if (new_total_reserved_blocks > (unsigned long)(sbi->user_block_count -
+-				F2FS_OPTION(sbi).root_reserved_blocks -
+-				SEGS_TO_BLKS(sbi,
+-				SM_I(sbi)->additional_reserved_segments))) {
++				F2FS_OPTION(sbi).root_reserved_blocks)) {
+ 			spin_unlock(&sbi->stat_lock);
+ 			return -EINVAL;
+ 		}
+@@ -1512,7 +1513,6 @@ static ssize_t __sbi_store(struct f2fs_attr *a,
+ 		return count;
+ 	}
+ 
+-	*ui = (unsigned int)t;
+ 	if (!strcmp(a->attr.name, "reserved_pin_section")) {
+ 		if (t > GET_SEC_FROM_SEG(sbi, overprovision_segments(sbi)))
+ 			return -EINVAL;
+@@ -1550,7 +1550,6 @@ static ssize_t __sbi_store(struct f2fs_attr *a,
+ 	}
+ 
+ 	__sbi_store_value(a, sbi, ptr + a->offset, t);
+-
+ 	return count;
+ }
+ 
+@@ -1722,7 +1721,8 @@ static struct f2fs_attr f2fs_attr_##_name = {			\
+ #define F2FS_RW_ATTR_640(struct_type, struct_name, name, elname)	\
+ 	F2FS_ATTR_OFFSET(struct_type, name, 0640,		\
+ 		f2fs_sbi_show, f2fs_sbi_store,			\
+-		offsetof(struct struct_name, elname))
++		offsetof(struct struct_name, elname),		\
++		sizeof_field(struct struct_name, elname))
+ 
+ #define F2FS_GENERAL_RO_ATTR(name) \
+ static struct f2fs_attr f2fs_attr_##name = __ATTR(name, 0444, name##_show, NULL)
+@@ -2172,8 +2172,10 @@ static struct attribute *f2fs_feat_attrs[] = {
+ 	BASE_ATTR_LIST(readonly),
+ #ifdef CONFIG_F2FS_FS_COMPRESSION
+ 	BASE_ATTR_LIST(compression),
++	BASE_ATTR_LIST(sec_heimdallfs),
+ #endif
+ 	BASE_ATTR_LIST(pin_file),
++	BASE_ATTR_LIST(sec_reliable_pinning),
+ #ifdef CONFIG_UNICODE
+ 	BASE_ATTR_LIST(linear_lookup),
+ #endif
+diff --git a/include/trace/hooks/mmc.h b/include/trace/hooks/mmc.h
+index b2434a58b5..0fcadf0d46 100644
+--- a/include/trace/hooks/mmc.h
++++ b/include/trace/hooks/mmc.h
+@@ -8,19 +8,12 @@
+ #include <trace/hooks/vendor_hooks.h>
+ struct mmc_card;
+ struct mmc_queue;
+-struct blk_mq_queue_data;
+ struct mmc_host;
+-struct mmc_card;
+-struct mmc_queue;
+ struct sdhci_host;
+ /*
+  * Following tracepoints are not exported in tracefs and provide a
+  * mechanism for vendor modules to hook and extend functionality
+  */
+-DECLARE_HOOK(android_vh_mmc_update_mmc_queue,
+-	TP_PROTO(struct mmc_card *card, struct mmc_queue *mq),
+-	TP_ARGS(card, mq));
+-
+ DECLARE_HOOK(android_vh_mmc_sdio_pm_flag_set,
+ 	TP_PROTO(struct mmc_host *host),
+ 	TP_ARGS(host));
+diff --git a/kernel/module/main.c b/kernel/module/main.c
+index 54710b69a5..d808f31f12 100644
+--- a/kernel/module/main.c
++++ b/kernel/module/main.c
+@@ -745,6 +745,9 @@ SYSCALL_DEFINE2(delete_module, const char __user *, name_user,
+ 	char name[MODULE_NAME_LEN];
+ 	char buf[MODULE_FLAGS_BUF_SIZE];
+ 	int ret, len, forced = 0;
++#ifdef CONFIG_RKP
++	struct module_info rkp_mod_info;
++#endif
+ 
+ 	if (!capable(CAP_SYS_MODULE) || modules_disabled)
+ 		return -EPERM;
+diff --git a/kernel/panic.c b/kernel/panic.c
+index 44a04e0178..5200338f59 100644
+--- a/kernel/panic.c
++++ b/kernel/panic.c
+@@ -790,10 +790,28 @@ device_initcall(register_warn_debugfs);
+ __visible noinstr void __stack_chk_fail(void)
+ {
+ 	unsigned long flags;
+-
++#if IS_ENABLED(CONFIG_ARM64) && IS_ENABLED(CONFIG_SEC_DEBUG_FAULT_MSG_ADV)
++	long tempx8 = 0, tempx9 = 0;
++	long prev_fp, cur_sp;
++#endif
+ 	instrumentation_begin();
+ 	flags = user_access_save();
+ 
++#if IS_ENABLED(CONFIG_ARM64) && IS_ENABLED(CONFIG_SEC_DEBUG_FAULT_MSG_ADV)
++	__asm__ __volatile__ ("mov %0, x8" : "=r" (tempx8));
++	__asm__ __volatile__ ("mov %0, x9" : "=r" (tempx9));
++
++	pr_auto(ASL1, "__stack_chk_fail: x8[%lx] x9[%lx]\n", tempx8, tempx9);
++
++	prev_fp = (long)__builtin_frame_address(1);
++	cur_sp = (long)current_stack_pointer;
++	if ((prev_fp & ~(THREAD_SIZE - 1)) != (cur_sp & ~(THREAD_SIZE - 1)))
++		pr_auto(ASL1, "   prev fp ^ cur sp = 0x%016lx\n", prev_fp ^ cur_sp);
++
++	pr_auto(ASL1, "stack-protector: Kernel stack is corrupted in: %pB\n",
++		__builtin_return_address(0));
++#endif
++
+ 	panic("stack-protector: Kernel stack is corrupted in: %pB",
+ 		__builtin_return_address(0));
+ 
+diff --git a/kernel/printk/printk.c b/kernel/printk/printk.c
+index 2c1b9f2d47..21ed1ef0e2 100644
+--- a/kernel/printk/printk.c
++++ b/kernel/printk/printk.c
+@@ -2368,15 +2368,6 @@ int vprintk_store(int facility, int level,
+ 	trace_android_rvh_logbuf(prb, &r);
+ 	trace_android_vh_logbuf(prb, &r);
+ 
+-	/* A message without a trailing newline can be continued. */
+-	if (!(flags & LOG_NEWLINE))
+-		prb_commit(&e);
+-	else
+-		prb_final_commit(&e);
+-
+-	trace_android_rvh_logbuf(prb, &r);
+-	trace_android_vh_logbuf(prb, &r);
+-
+ #if IS_ENABLED(CONFIG_SEC_DEBUG_AUTO_COMMENT)
+ 	if (is_auto_comm && func_hook_auto_comm) {
+ 		spin_lock(&auto_comm_lock);
+@@ -2385,6 +2376,12 @@ int vprintk_store(int facility, int level,
+ 	}
+ #endif
+ 
++	/* A message without a trailing newline can be continued. */
++	if (!(flags & LOG_NEWLINE))
++		prb_commit(&e);
++	else
++		prb_final_commit(&e);
++
+ 	ret = text_len + trunc_msg_len;
+ out:
+ 	printk_exit_irqrestore(recursion_ptr, irqflags);
+diff --git a/mm/slub.c b/mm/slub.c
+index 6bab4e66ba..457006da82 100644
+--- a/mm/slub.c
++++ b/mm/slub.c
+@@ -994,7 +994,7 @@ static void __slab_bug(struct kmem_cache *s, const char *fmt, va_list argsp)
+ 	vaf.fmt = fmt;
+ 	vaf.va = &args;
+ 	pr_err("=============================================================================\n");
+-	pr_err("BUG %s (%s): %pV\n", s ? s->name : "<unknown>", print_tainted(), &vaf);
++	pr_auto(ASL7, "BUG %s (%s): %pV\n", s ? s->name : "<unknown>", print_tainted(), &vaf);
+ 	pr_err("-----------------------------------------------------------------------------\n\n");
+ 	va_end(args);
+ }
+@@ -1122,6 +1122,7 @@ static __printf(3, 4) void slab_err(struct kmem_cache *s, struct slab *slab,
+ 	va_end(args);
+ 
+ 	__slab_err(slab);
++	pr_auto_disable(7);
+ }
+ 
+ static void init_object(struct kmem_cache *s, void *object, u8 val)
+@@ -1192,8 +1193,10 @@ static int check_bytes_and_report(struct kmem_cache *s, struct slab *slab,
+ 	pr_err("[%s overwritten] 0x%p-0x%p @offset=%tu. First byte 0x%x instead of 0x%x\n",
+ 	       what, fault, end - 1, fault - addr, fault[0], value);
+ 
+-	if (slab_obj_print)
++	if (slab_obj_print) {
+ 		object_err(s, slab, object, "Object corrupt");
++		secdbg_slub_bug();
++	}
+ 
+ skip_bug_print:
+ 	restore_bytes(s, what, value, fault, end);
+@@ -1298,6 +1301,7 @@ static void slab_pad_check(struct kmem_cache *s, struct slab *slab)
+ 		 fault, end - 1, fault - start);
+ 	print_section(KERN_ERR, "Padding ", pad, remainder);
+ 	__slab_err(slab);
++	secdbg_slub_bug();
+ 
+ 	restore_bytes(s, "slab padding", POISON_INUSE, fault, end);
+ }
+@@ -4885,6 +4889,10 @@ static void list_slab_objects(struct kmem_cache *s, struct slab *slab)
+ 	void *addr = slab_address(slab);
+ 	void *p;
+ 
++#ifdef CONFIG_KDP
++	if (is_kdp_kmem_cache(s))
++		return;
++#endif
+ 	if (!slab_add_kunit_errors())
+ 		slab_bug(s, "Objects remaining on __kmem_cache_shutdown()");
+ 

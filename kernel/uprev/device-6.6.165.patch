@@ -1,0 +1,49 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-30.
+
+Use the kernel MIN and MAX macros in the AYH3 device drivers.
+
+--- a/exynos/device/mx/mx8855/drivers/sensorhub/utility/shub_utility.h
++++ b/exynos/device/mx/mx8855/drivers/sensorhub/utility/shub_utility.h
+@@ -54,8 +54,6 @@
+ #define WORD_TO_HIGH(w) ((u8)(((w) >>8 ) & 0xff))
+ 
+ #define ABS(a) ((a) > 0 ? (a) : -(a))
+-#define MAX(a,b) ((a) > (b) ? (a) : (b))
+-#define MIN(a,b) ((a) < (b) ? (a) : (b))
+ 
+ #define BITS_PER_BYTE           8
+ 
+--- a/exynos/device/mx/mx8855/drivers/input/touchscreen/novatek/nt36523_tablet_spi/nt36xxx.h
++++ b/exynos/device/mx/mx8855/drivers/input/touchscreen/novatek/nt36523_tablet_spi/nt36xxx.h
+@@ -404,8 +404,6 @@
+ 
+ #define CMD_RESULT_WORD_LEN	10
+ 
+-#define MIN(a, b) (((a) < (b)) ? (a) : (b))
+-#define MAX(a, b) (((a) > (b)) ? (a) : (b))
+ 
+ 
+ /* function bit combination code */
+--- a/exynos/device/mx/mx8855/sound/soc/codecs/tas25xx/algo/src/tas25xx-algo-kbin-intf.c
++++ b/exynos/device/mx/mx8855/sound/soc/codecs/tas25xx/algo/src/tas25xx-algo-kbin-intf.c
+@@ -36,7 +36,6 @@
+ #define POISON_VAL		0xDEADDEAD
+ #define MAX_STRING		(300)
+ #define QFORMAT19		19
+-#define MIN(a, b) (((a) < (b)) ? (a) : (b))
+ 
+ static struct delayed_work query_tisa_algo_wrk;
+ static atomic_t algo_active = ATOMIC_INIT(0);
+--- a/exynos/device/mx/mx8855/drivers/battery/charger/sm5440_charger/sm5440_direct_charger.h
++++ b/exynos/device/mx/mx8855/drivers/battery/charger/sm5440_charger/sm5440_direct_charger.h
+@@ -30,8 +30,6 @@
+ #define PRE_CC_ST_IBUS_OFFSET   150
+ #define CC_ST_IBUS_OFFSET       100
+ 
+-#define MAX(a, b)               ((a > b) ? (a):(b))
+-#define MIN(a, b)               ((a < b) ? (a):(b))
+ 
+ enum sm_dc_charging_loop {
+ 	LOOP_IBUSLIM                = (0x1 << 7),

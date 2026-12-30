@@ -1,0 +1,40 @@
+SPDX-License-Identifier: GPL-2.0-only
+Source: Samsung SM-X526B AYH3. See kernel/patch/README.md.
+Modified by the Sinopia project on 2026-12-29.
+
+media: mfc: announce a multi-planar memory-to-memory device
+
+The video decoder and encoder nodes of the MFC driver advertise the
+single-planar and the multi-planar capture and output capabilities, but
+only the multi-planar formats and queues exist, and they do not advertise
+the memory-to-memory capability at all. Android's codec service knows what
+to ask for. A standard client trusts the capabilities: GStreamer's V4L2
+plugin uses the multi-planar buffer types only on a device that announces
+V4L2_CAP_VIDEO_M2M_MPLANE, otherwise it asks for the single-planar ones,
+gets EINVAL from VIDIOC_ENUM_FMT (the core refuses them on a device with a
+multi-planar capability), finds no format and skips the device: no
+v4l2h264dec, no hardware decoding.
+
+Announce what is there, the way the mainline s5p-mfc driver does. Taking the
+single-planar capabilities away was not enough: tried on the tablet, the
+plugin still asked for the single-planar types.
+---
+diff -u -r a/exynos/soc-series/s-android15/drivers/mfc/mfc.c b/exynos/soc-series/s-android15/drivers/mfc/mfc.c
+--- a/exynos/soc-series/s-android15/drivers/mfc/mfc.c
++++ b/exynos/soc-series/s-android15/drivers/mfc/mfc.c
+@@ -1131,9 +1131,12 @@
+ 	vfd->v4l2_dev = &dev->v4l2_dev;
+ 	vfd->vfl_dir = VFL_DIR_M2M;
+ 	set_bit(V4L2_FL_QUIRK_INVERTED_CROP, &vfd->flags);
+-	vfd->device_caps = V4L2_CAP_VIDEO_CAPTURE
+-			| V4L2_CAP_VIDEO_OUTPUT
+-			| V4L2_CAP_VIDEO_CAPTURE_MPLANE
++	/*
++	 * Multi-planar only: the single-planar queues were never implemented.
++	 * Memory-to-memory is announced the way mainline drivers do.
++	 */
++	vfd->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE
++			| V4L2_CAP_VIDEO_CAPTURE_MPLANE
+ 			| V4L2_CAP_VIDEO_OUTPUT_MPLANE
+ 			| V4L2_CAP_STREAMING;
+ 

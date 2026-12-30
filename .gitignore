@@ -1,0 +1,15 @@
+# Materiale privato: rilievi grezzi con numeri di serie, riepiloghi personali, file dal PC.
+/privato/
+# Firmware e immagini: grandi, e non ridistribuibili.
+/firmware/
+*.tar.md5
+*.img
+*.lz4
+# Python e uscite dello strumento delle immagini.
+__pycache__/
+/out/
+# Programmi compilati della sonda.
+/sonda/build/
+# Compiled next to their install scripts; the Bluetooth module is Samsung's code.
+/audio/pcm-hold
+/bluetooth/scsc_bt.ko
